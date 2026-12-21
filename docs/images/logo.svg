@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Cast logo">
+  <path d="M64,13L64,51C64,58.175 58.175,64 51,64L13,64C5.825,64 0,58.175 0,51L0,13C0,5.825 5.825,0 13,0L51,0C58.175,0 64,5.825 64,13Z" fill="#111318"/>
+  <path d="M25 22.5v19l16.5-9.5z" fill="#ffd100"/>
+  <path d="M45 20a17 17 0 0 1 0 24" fill="none" stroke="#ffffff" stroke-width="4.5"/>
+  <path d="M19 20a17 17 0 0 0 0 24" fill="none" stroke="#ffffff" stroke-width="4.5"/>
+</svg>

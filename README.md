@@ -1,6 +1,9 @@
-# Cast
+<p align="center"><img src="docs/images/logo.svg" width="72" alt="Cast logo"></p>
+<h1 align="center">cast</h1>
 
-Self-hosted media casting gateway that resolves web video and live broadcast URLs via `yt-dlp`, buffers live HLS locally with `ffmpeg -c copy` for stutter-free 4K playback, and sends streams to dynamic targets discovered from **Home Assistant** or **standalone Chromecast**.
+<p align="center">Self-hosted media casting gateway that resolves web video and live broadcast URLs via `yt-dlp`, buffers live HLS locally with `ffmpeg -c copy` for stutter-free 4K playback, and sends streams to dynamic targets discovered from **Home Assistant** or **standalone Chromecast**.</p>
+
+<p align="center"><img src="docs/images/web-ui.png" alt="Cast dashboard: Home Assistant connection, discovered targets, quick cast, and active streams"></p>
 
 ## Highlights
 
@@ -100,7 +103,7 @@ When `CAST_BACKEND=auto` (default) and Home Assistant is not configured, or when
 
 ## iPhone Share Sheet Shortcut (Dynamic Targets)
 
-![Dynamic iOS Shortcut Preview](docs/images/ios-shortcut-preview.png)
+<p align="center"><img src="docs/images/ios-shortcut-preview.png" alt="Dynamic iOS Shortcut: four actions and the live TV picker"></p>
 
 Download the full 4-page dark-mode step-by-step guide with screenshots: **[iOS Shortcut Guide (PDF)](docs/ios-shortcut-guide.pdf)**.
 

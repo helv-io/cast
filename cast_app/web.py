@@ -1,69 +1,160 @@
-"""Minimal dark-mode admin dashboard HTML."""
+"""Dark admin dashboard HTML in the skgate visual language: dark, thin lines, square corners."""
 
 from __future__ import annotations
 
 import html
 from typing import Any
 
+LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">'
+    '<path d="M64,13L64,51C64,58.175 58.175,64 51,64L13,64C5.825,64 0,58.175 0,51L0,13C0,5.825 5.825,0 13,0L51,0C58.175,0 64,5.825 64,13Z" fill="#111318"/>'
+    '<path d="M25 22.5v19l16.5-9.5z" fill="#ffd100"/>'
+    '<path d="M45 20a17 17 0 0 1 0 24" fill="none" stroke="#ffffff" stroke-width="4.5"/>'
+    '<path d="M19 20a17 17 0 0 0 0 24" fill="none" stroke="#ffffff" stroke-width="4.5"/>'
+    "</svg>"
+)
+
+FAVICON_HREF = (
+    "data:image/svg+xml,"
+    "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
+    "%3Cpath d='M64,13L64,51C64,58.175 58.175,64 51,64L13,64C5.825,64 0,58.175 0,51L0,13C0,5.825 5.825,0 13,0L51,0C58.175,0 64,5.825 64,13Z' fill='%23111318'/%3E"
+    "%3Cpath d='M25 22.5v19l16.5-9.5z' fill='%23ffd100'/%3E"
+    "%3Cpath d='M45 20a17 17 0 0 1 0 24' fill='none' stroke='%23ffffff' stroke-width='4.5'/%3E"
+    "%3Cpath d='M19 20a17 17 0 0 0 0 24' fill='none' stroke='%23ffffff' stroke-width='4.5'/%3E"
+    "%3C/svg%3E"
+)
+
+CSS = """
+:root{color-scheme:dark;--bg:#0e0f11;--panel:#121417;--hover:#171a1e;--fg:#d6d8db;--dim:#8b9097;--line:#2c3036;--line2:#22262b;
+--acc:#7fb8ff;--bad:#ff8a80;--ok:#8fd694;--warn:#e6c07b;--well:#0c0d0f;--btn:#131518;--bad-bg:#211514;--press:#1b2c40;
+--bad-line:#5a3532;--ok-line:#2f4a33;--warn-line:#57492f;
+--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+*{box-sizing:border-box;border-radius:0}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--sans)}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+code{font-family:var(--mono);font-size:13px;background:var(--well);border:1px solid var(--line);padding:1px 6px;white-space:nowrap}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+h2{font-size:13px;font-weight:600;margin:0;text-transform:uppercase;letter-spacing:.09em;color:var(--dim)}
+p{margin:6px 0}
+
+header{position:sticky;top:0;z-index:30;border-bottom:1px solid var(--line);display:flex;align-items:stretch;background:var(--panel)}
+header .brand{display:flex;align-items:center;gap:8px;padding:9px 14px;border-right:1px solid var(--line);font-weight:700;letter-spacing:.04em}
+header .brand svg{display:block;width:18px;height:18px}
+header .here{padding:9px 14px;color:var(--fg);border-right:1px solid var(--line)}
+header .right{margin-left:auto;display:flex;align-items:stretch}
+header .ver{align-self:center;padding:0 10px;font-size:12px;font-family:var(--mono);color:var(--dim)}
+header form{display:flex;margin:0}
+header form button{border:0;border-left:1px solid var(--line);height:100%;background:none}
+
+main{max-width:1200px;margin:0 auto;padding:16px clamp(12px,2.5vw,32px) 40px}
+main.solo{max-width:none;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px 16px}
+
+.card{border:1px solid var(--line);background:var(--panel);padding:12px 14px;margin:0 0 12px}
+.card>:first-child{margin-top:0}.card>:last-child{margin-bottom:0}
+.card.flush{padding:0}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.card.flush .card-head{padding:12px 14px 0;margin-bottom:6px}
+.muted{color:var(--dim)}
+.small{font-size:13px}
+
+.tablewrap{overflow-x:auto;max-width:100%}
+.table{border-collapse:collapse;width:100%}
+.table th,.table td{padding:8px 12px;text-align:left;vertical-align:middle;border-bottom:1px solid var(--line2);height:44px}
+.table tr:last-child td{border-bottom:0}
+.table thead th{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);white-space:nowrap;background:var(--bg);border-bottom:1px solid var(--line);height:34px}
+.table tbody tr:hover td{background:var(--hover)}
+.table td.actions-cell,.table th.actions-th{text-align:right;width:1%}
+.table td.id{font-family:var(--mono);font-size:13px;color:var(--dim)}
+.table td.name{font-weight:600}
+.empty{color:var(--dim);text-align:center;padding:18px 12px}
+
+button,input[type=submit]{font:inherit;font-size:14px;color:var(--fg);background:var(--btn);border:1px solid var(--line);padding:3px 10px;line-height:20px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--acc);color:var(--acc);background:var(--hover)}
+button.accent{color:var(--acc);border-color:var(--acc);background:#14202e}
+button.accent:hover{background:var(--press);color:#fff}
+button.small{padding:1px 8px;font-size:12px}
+button.fill{background:var(--acc);border-color:var(--acc);color:#0b1117;font-weight:600;padding:5px 16px;font-size:13px}
+button.fill:hover{background:#a6cdff;color:#0b1117}
+
+input,select{font:inherit;color:var(--fg);background:var(--well);border:1px solid var(--line);padding:5px 8px;min-width:0}
+input:focus,select:focus{border-color:var(--acc);outline:none}
+input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:0}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row>input,.row>select{flex:1 1 160px}
+
+.pill{display:inline-flex;align-items:center;gap:6px;padding:1px 9px;border:1px solid var(--line);font-size:12px;line-height:20px;white-space:nowrap;color:var(--dim)}
+.pill.ok{color:var(--ok);border-color:var(--ok-line)}
+.pill.bad{color:var(--bad);border-color:var(--bad-line)}
+.pill.warn{color:var(--warn);border-color:var(--warn-line)}
+
+.notice{border:1px solid var(--line);background:var(--panel);padding:8px 12px;margin:0 0 12px;font-size:14px}
+.notice.ok{color:var(--ok);border-color:var(--ok-line)}
+.notice.bad{color:var(--bad);border-color:var(--bad-line)}
+#cast-result{margin-top:8px;font-size:13px;color:var(--dim);min-height:1.2em}
+#cast-result.bad{color:var(--bad)}
+#cast-result.ok{color:var(--ok)}
+
+.login{width:min(420px,100%)}
+.login .card{margin:0;padding:22px 22px 24px}
+.brandmark{display:flex;align-items:center;gap:8px;margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid var(--line2);font-weight:700;letter-spacing:.04em}
+.brandmark svg{width:22px;height:22px;display:block}
+.brandmark .ver{margin-left:auto;font-family:var(--mono);font-size:12px;font-weight:400;letter-spacing:0;color:var(--dim)}
+.login label{display:block;font-size:13px;color:var(--dim);margin:0 0 6px}
+.login input{width:100%;display:block}
+.login .actions{margin-top:12px;display:flex;justify-content:flex-end}
+@media (max-width:720px),(pointer:coarse){input,select{font-size:16px}}
+"""
+
 
 def _esc(val: Any) -> str:
     return html.escape(str(val or ""), quote=True)
 
 
+def _head(title: str) -> str:
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<title>{_esc(title)}</title>"
+        f'<link rel="icon" href="{FAVICON_HREF}" type="image/svg+xml">'
+        f"<style>{CSS}</style></head>"
+    )
+
+
 def render_login_page(error: str = "", version: str = "1.0.0") -> str:
-    err_html = f'<div class="alert alert-error">{_esc(error)}</div>' if error else ""
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cast Admin</title>
-<style>
-  :root {{ color-scheme: dark; }}
-  * {{ box-sizing: border-box; }}
-  body {{
-    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
-    background: #0b0d12; color: #e6eaf2;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-  }}
-  .card {{
-    width: 100%; max-width: 400px; background: #131722; border: 1px solid #23293a;
-    border-radius: 14px; padding: 28px;
-  }}
-  h1 {{ margin: 0 0 6px; font-size: 20px; font-weight: 650; }}
-  p {{ margin: 0 0 20px; color: #94a0b8; font-size: 14px; line-height: 1.5; }}
-  label {{ display: block; font-size: 13px; color: #b8c2d6; margin-bottom: 8px; }}
-  input {{
-    width: 100%; padding: 11px 13px; border-radius: 9px; border: 1px solid #2c344a;
-    background: #0d1018; color: #f2f5fa; font-size: 14px; outline: none;
-  }}
-  input:focus {{ border-color: #4f8cff; }}
-  button {{
-    margin-top: 16px; width: 100%; padding: 11px 14px; border: 0; border-radius: 9px;
-    background: #3b82f6; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
-  }}
-  button:hover {{ background: #2563eb; }}
-  .alert-error {{
-    margin-bottom: 16px; padding: 10px 12px; border-radius: 8px; font-size: 13px;
-    background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5;
-  }}
-  .meta {{ margin-top: 18px; font-size: 12px; color: #64748b; text-align: center; }}
-</style>
-</head>
+    err_html = f'<div class="notice bad">{_esc(error)}</div>' if error else ""
+    return f"""{_head("Sign in - cast")}
 <body>
-  <div class="card">
-    <h1>Cast</h1>
-    <p>Enter your <code>CAST_TOKEN</code> to manage Home Assistant login, targets, and active streams.</p>
-    {err_html}
-    <form method="post" action="/admin/login">
-      <label for="token">API Token</label>
-      <input id="token" name="token" type="password" autocomplete="current-password" required autofocus>
-      <button type="submit">Sign in</button>
-    </form>
-    <div class="meta">v{_esc(version)}</div>
+<main class="solo">
+  <div class="login">
+    <div class="card">
+      <div class="brandmark">{LOGO_SVG}<span>cast</span><span class="ver">v{_esc(version)}</span></div>
+      <p class="muted small">Enter your <code>CAST_TOKEN</code> to open the dashboard.</p>
+      {err_html}
+      <form method="post" action="/admin/login">
+        <label for="token">API token</label>
+        <input id="token" name="token" type="password" autocomplete="current-password" required autofocus>
+        <div class="actions"><button type="submit" class="accent">Sign in</button></div>
+      </form>
+    </div>
   </div>
+</main>
 </body>
 </html>"""
+
+
+def _state_pill(state: str) -> str:
+    cls = {
+        "playing": "ok",
+        "idle": "",
+        "on": "",
+        "paused": "warn",
+        "buffering": "warn",
+        "off": "off",
+        "standby": "off",
+        "unavailable": "bad",
+    }.get(state, "")
+    return f'<span class="pill {cls}">{_esc(state)}</span>'
 
 
 def render_dashboard_page(
@@ -81,198 +172,141 @@ def render_dashboard_page(
     notice_map = {
         "ha_connected": ("Connected to Home Assistant via OAuth2.", "ok"),
         "ha_disconnected": ("Signed out of Home Assistant OAuth.", "ok"),
-        "ha_oauth_error": ("Home Assistant sign-in failed. Check HA URL and try again.", "error"),
+        "ha_oauth_error": ("Home Assistant sign-in failed. Check the Home Assistant URL and try again.", "bad"),
     }
     notice_html = ""
     if notice in notice_map:
         msg, kind = notice_map[notice]
-        notice_html = f'<div class="alert alert-{kind}">{_esc(msg)}</div>'
+        notice_html = f'<div class="notice {kind}">{_esc(msg)}</div>'
 
     auth_mode = ha_status.get("auth_mode", "unauthenticated")
     ha_url = ha_status.get("ha_url") or ""
     auth_badge = {
-        "oauth": '<span class="pill pill-ok">OAuth2 connected</span>',
-        "token": '<span class="pill pill-ok">Long-Lived Token</span>',
-        "unauthenticated": '<span class="pill pill-muted">Not connected</span>',
-    }.get(auth_mode, '<span class="pill pill-muted">Unknown</span>')
+        "oauth": '<span class="pill ok">oauth2 connected</span>',
+        "token": '<span class="pill ok">long-lived token</span>',
+        "unauthenticated": '<span class="pill">not connected</span>',
+    }.get(auth_mode, '<span class="pill">unknown</span>')
 
     disconnect_btn = (
-        '<form method="post" action="/auth/logout" style="display:inline">'
-        '<button type="submit" class="btn btn-secondary">Disconnect OAuth</button>'
-        "</form>"
+        '<form method="post" action="/auth/logout"><button type="submit">Disconnect OAuth</button></form>'
         if auth_mode == "oauth"
         else ""
     )
 
     if targets_error:
-        targets_html = f'<div class="alert alert-error">{_esc(targets_error)}</div>'
+        targets_html = f'<div class="notice bad" style="margin:0 14px 12px">{_esc(targets_error)}</div>'
     elif not targets:
-        targets_html = '<p class="muted">No targets found yet. Connect Home Assistant or configure Chromecast targets.</p>'
+        targets_html = '<div class="empty">No targets yet. Connect Home Assistant or configure Chromecast targets.</div>'
     else:
         rows = []
         for t in targets:
-            state = str(t.get("state") or "unknown")
-            pill_cls = "pill-ok" if state in ("playing", "idle", "on") else "pill-muted"
             rows.append(
-                f"<tr>"
-                f"<td><strong>{_esc(t['name'])}</strong></td>"
-                f"<td><code>{_esc(t['id'])}</code></td>"
-                f'<td><span class="pill {pill_cls}">{_esc(state)}</span></td>'
-                f'<td class="right"><button type="button" class="btn btn-sm btn-secondary" '
-                f'onclick="stopTarget(&#39;{_esc(t['id'])}&#39;)">Stop</button></td>'
-                f"</tr>"
+                "<tr>"
+                f'<td class="name">{_esc(t["name"])}</td>'
+                f'<td class="id">{_esc(t["id"])}</td>'
+                f'<td>{_state_pill(str(t.get("state") or "unknown"))}</td>'
+                f'<td class="actions-cell"><button type="button" class="small" data-stop="{_esc(t["id"])}">Stop</button></td>'
+                "</tr>"
             )
         targets_html = (
-            "<table><thead><tr><th>Name</th><th>ID</th><th>State</th><th></th></tr></thead>"
-            f"<tbody>{''.join(rows)}</tbody></table>"
+            '<div class="tablewrap"><table class="table"><thead><tr>'
+            '<th>Name</th><th>ID</th><th>State</th><th class="actions-th"></th>'
+            f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
         )
 
     target_options = "".join(
-        f'<option value="{_esc(t["name"])}">{_esc(t["name"])} ({_esc(t["state"])})</option>'
-        for t in targets
+        f'<option value="{_esc(t["name"])}">{_esc(t["name"])}</option>' for t in targets
     )
 
     if not active_jobs:
-        jobs_html = '<p class="muted">No active local HLS buffers or remuxes.</p>'
+        jobs_html = '<div class="empty">No active streams.</div>'
     else:
         jrows = []
         for j in active_jobs:
-            status_lbl = "Running" if j.get("running") else "Stopped"
+            running = bool(j.get("running"))
             jrows.append(
-                f"<tr>"
-                f"<td>{_esc(j.get('target_name'))}</td>"
-                f"<td>{_esc(j.get('title') or 'Stream')}</td>"
-                f"<td><code>{_esc(j.get('mode'))}</code></td>"
-                f'<td><span class="pill {'pill-ok' if j.get('running') else 'pill-muted'}">{status_lbl}</span></td>'
-                f"</tr>"
+                "<tr>"
+                f'<td class="name">{_esc(j.get("target_name"))}</td>'
+                f'<td>{_esc(j.get("title") or "Stream")}</td>'
+                f'<td class="id">{_esc(j.get("mode"))}</td>'
+                f'<td><span class="pill {"ok" if running else ""}">{"running" if running else "stopped"}</span></td>'
+                "</tr>"
             )
         jobs_html = (
-            "<table><thead><tr><th>Target</th><th>Title</th><th>Mode</th><th>Status</th></tr></thead>"
-            f"<tbody>{''.join(jrows)}</tbody></table>"
+            '<div class="tablewrap"><table class="table"><thead><tr>'
+            "<th>Target</th><th>Title</th><th>Mode</th><th>Status</th>"
+            f"</tr></thead><tbody>{''.join(jrows)}</tbody></table></div>"
         )
 
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cast Dashboard</title>
-<style>
-  :root {{ color-scheme: dark; }}
-  * {{ box-sizing: border-box; }}
-  body {{
-    margin: 0; padding: 28px 20px 56px; background: #0b0d12; color: #e6eaf2;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-  }}
-  .wrap {{ max-width: 880px; margin: 0 auto; display: grid; gap: 18px; }}
-  header {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }}
-  h1 {{ margin: 0; font-size: 22px; font-weight: 650; }}
-  h2 {{ margin: 0 0 12px; font-size: 16px; font-weight: 600; }}
-  .card {{
-    background: #131722; border: 1px solid #23293a; border-radius: 14px; padding: 20px 22px;
-  }}
-  .row {{ display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }}
-  .muted {{ color: #94a0b8; font-size: 14px; margin: 0; }}
-  code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #cbd5e1; }}
-  .pill {{
-    display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
-  }}
-  .pill-ok {{ background: rgba(34, 197, 94, 0.16); color: #86efac; }}
-  .pill-muted {{ background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }}
-  .btn {{
-    padding: 9px 14px; border: 0; border-radius: 9px; background: #3b82f6; color: #fff;
-    font-size: 13.5px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block;
-  }}
-  .btn:hover {{ background: #2563eb; }}
-  .btn-secondary {{ background: #232a3b; color: #e2e8f0; }}
-  .btn-secondary:hover {{ background: #2f384e; }}
-  .btn-sm {{ padding: 6px 10px; font-size: 12px; }}
-  input, select {{
-    padding: 9px 12px; border-radius: 9px; border: 1px solid #2c344a;
-    background: #0d1018; color: #f2f5fa; font-size: 13.5px; outline: none;
-  }}
-  input:focus, select:focus {{ border-color: #4f8cff; }}
-  table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
-  th, td {{ text-align: left; padding: 10px 8px; border-bottom: 1px solid #1f2535; }}
-  th {{ color: #94a0b8; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }}
-  tr:last-child td {{ border-bottom: 0; }}
-  .right {{ text-align: right; }}
-  .alert {{ padding: 11px 14px; border-radius: 10px; font-size: 13.5px; }}
-  .alert-ok {{ background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.35); color: #86efac; }}
-  .alert-error {{ background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; }}
-  #cast-result {{ margin-top: 10px; font-size: 13px; color: #94a0b8; }}
-</style>
-</head>
+    label = ha_status.get("target_label") or "all play_media entities"
+    mdns = "on" if chromecast_status.get("mdns_enabled") else "off"
+    static_n = chromecast_status.get("static_targets", 0)
+
+    return f"""{_head("Dashboard - cast")}
 <body>
-  <div class="wrap">
-    <header>
-      <div class="row">
-        <h1>Cast</h1>
-        <span class="pill pill-ok">v{_esc(version)}</span>
-        <span class="pill pill-muted">Backend: {_esc(active_backend)} (mode: {_esc(configured_backend)})</span>
-      </div>
-      <form method="post" action="/admin/logout">
-        <button type="submit" class="btn btn-secondary">Sign out</button>
-      </form>
-    </header>
-
-    {notice_html}
-
-    <section class="card">
-      <div class="row" style="justify-content:space-between; margin-bottom:12px;">
-        <h2 style="margin:0;">Home Assistant</h2>
-        {auth_badge}
-      </div>
-      <form method="get" action="/auth/login" class="row">
-        <input name="ha_url" type="url" placeholder="http://homeassistant.local:8123" value="{_esc(ha_url)}" style="flex:1; min-width:240px;" required>
-        <button type="submit" class="btn">Sign in with Home Assistant</button>
-        {disconnect_btn}
-      </form>
-      <p class="muted" style="margin-top:10px;">
-        Target label: <code>{_esc(ha_status.get("target_label") or "all PLAY_MEDIA entities")}</code> &middot;
-        Chromecast fallback: <code>mDNS={"on" if chromecast_status.get("mdns_enabled") else "off"}, static={chromecast_status.get("static_targets", 0)}</code>
-      </p>
-    </section>
-
-    <section class="card">
-      <h2>Discovered Targets ({len(targets)})</h2>
-      {targets_html}
-    </section>
-
-    <section class="card">
-      <h2>Quick Cast</h2>
-      <form id="cast-form" class="row">
-        <input id="cast-url" type="url" placeholder="https://..." style="flex:2; min-width:240px;" required>
-        <select id="cast-target" style="flex:1; min-width:160px;">{target_options}</select>
-        <select id="cast-quality">
-          <option value="best">Best</option>
-          <option value="1080p">1080p</option>
-          <option value="720p">720p</option>
-        </select>
-        <button type="submit" class="btn">Cast</button>
-      </form>
-      <div id="cast-result"></div>
-    </section>
-
-    <section class="card">
-      <h2>Active Streams</h2>
-      {jobs_html}
-    </section>
+<header>
+  <span class="brand">{LOGO_SVG}cast</span>
+  <span class="here">dashboard</span>
+  <div class="right">
+    <span class="ver">v{_esc(version)}</span>
+    <form method="post" action="/admin/logout"><button type="submit">logout</button></form>
   </div>
+</header>
+<main>
+  {notice_html}
+
+  <h2 style="margin:6px 0 8px">Home Assistant</h2>
+  <section class="card">
+    <div class="card-head">
+      <span class="muted small">Backend <code>{_esc(active_backend)}</code> &middot; mode <code>{_esc(configured_backend)}</code></span>
+      {auth_badge}
+    </div>
+    <form method="get" action="/auth/login" class="row">
+      <input name="ha_url" type="url" placeholder="http://homeassistant.local:8123" value="{_esc(ha_url)}" required>
+      <button type="submit" class="accent">Sign in with Home Assistant</button>
+      {disconnect_btn}
+    </form>
+    <p class="muted small">Target label <code>{_esc(label)}</code> &middot; Chromecast fallback: mDNS {mdns}, static {static_n}</p>
+  </section>
+
+  <h2 style="margin:22px 0 8px">Discovered Targets ({len(targets)})</h2>
+  <section class="card flush">{targets_html}</section>
+
+  <h2 style="margin:22px 0 8px">Quick Cast</h2>
+  <section class="card">
+    <form id="cast-form" class="row">
+      <input id="cast-url" type="url" placeholder="https://..." style="flex:2 1 260px" required>
+      <select id="cast-target">{target_options}</select>
+      <select id="cast-quality" style="flex:0 0 auto">
+        <option value="best">Best</option>
+        <option value="1080p">1080p</option>
+        <option value="720p">720p</option>
+      </select>
+      <button type="submit" class="accent">Cast</button>
+    </form>
+    <div id="cast-result"></div>
+  </section>
+
+  <h2 style="margin:22px 0 8px">Active Streams</h2>
+  <section class="card flush">{jobs_html}</section>
+</main>
 
 <script>
-async function stopTarget(id) {{
-  const res = await fetch('/stop', {{
-    method: 'POST',
-    headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ target: id }})
+document.querySelectorAll('[data-stop]').forEach((btn) => {{
+  btn.addEventListener('click', async () => {{
+    const res = await fetch('/stop', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ target: btn.dataset.stop }})
+    }});
+    if (res.ok) location.reload();
   }});
-  if (res.ok) location.reload();
-}}
+}});
 document.getElementById('cast-form').addEventListener('submit', async (e) => {{
   e.preventDefault();
   const out = document.getElementById('cast-result');
-  out.textContent = 'Resolving stream and starting cast...';
+  out.className = '';
+  out.textContent = 'Resolving stream...';
   const res = await fetch('/play', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
@@ -283,6 +317,7 @@ document.getElementById('cast-form').addEventListener('submit', async (e) => {{
     }})
   }});
   const data = await res.json();
+  out.className = res.ok ? 'ok' : 'bad';
   out.textContent = res.ok
     ? ('Playing ' + (data.title || 'stream') + ' (' + (data.resolution || 'auto') + ') on ' + data.target_name + '.')
     : ('Error: ' + (data.message || res.status));
