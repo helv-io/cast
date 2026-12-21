@@ -7,7 +7,7 @@ Self-hosted media casting gateway that resolves web video and live broadcast URL
 - **Dynamic Home Assistant Targets:** Queries Home Assistant `media_player` entities tagged with your chosen label (default `cast_target`), automatically wakes TVs in `off`/`standby`, and reflects playback state in HA.
 - **First-Class Home Assistant Auth:** Supports both browser-based **IndieAuth OAuth2** (one-click *Sign in with Home Assistant* in the built-in dark-mode dashboard, with automatic token refresh) and headless **Long-Lived Access Tokens** (`HA_TOKEN`).
 - **Standalone Non-HA Fallback:** Works without Home Assistant using direct Chromecast playback via automatic **mDNS/Zeroconf discovery** and/or static `CAST_TARGETS_JSON` for routed VLANs.
-- **Local Live HLS Buffer:** Relays live HLS streams through a local `ffmpeg -c copy` ring buffer (~16-20s prefill, zero transcoding) so Chromecast receivers absorb upstream CDN jitter without stuttering.
+- **Local Live HLS Buffer:** Relays live HLS streams through a local `ffmpeg -c copy` fMP4 HLS ring buffer (2s segments, zero transcoding, native Chromecast MSE playback without JS TS-to-fMP4 transmuxing) so Chromecast receivers absorb upstream CDN jitter without stuttering.
 - **Lossless Split-Stream Remux:** Remuxes separate video + audio tracks (e.g., YouTube 1080p/4K) into local fMP4 HLS on the fly.
 - **Zero-Maintenance iOS Shortcut:** `GET /tvs` returns a live list of friendly target names, so your iPhone Share Sheet picker stays in sync automatically.
 
@@ -145,7 +145,7 @@ All endpoints except `GET /healthz` and `GET /media/{mid}/{name}` require `Autho
 | `HA_AUTO_WAKE` | `true` | Automatically call `media_player.turn_on` if target is `off` or `standby`. |
 | `CAST_CHROMECAST_MDNS` | `true` | Enable Zeroconf/mDNS discovery in standalone Chromecast mode. |
 | `CAST_TARGETS_JSON` | *(empty)* | Static JSON array of Chromecast targets for routed networks. |
-| `CAST_LIVE_PREFILL_SEGMENTS` | `5` | Number of HLS segments to buffer locally before starting TV playback. |
+| `CAST_LIVE_PREFILL_SEGMENTS` | `6` | Number of HLS segments to buffer locally before starting TV playback. |
 
 ---
 

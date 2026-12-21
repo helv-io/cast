@@ -240,7 +240,7 @@ def _hdr_args(headers: dict[str, Any]) -> list[str]:
 def _playlist_segments(playlist_path: str) -> int:
     try:
         with open(playlist_path, "r", encoding="utf-8", errors="ignore") as fh:
-            return sum(1 for line in fh if line.strip().endswith(".ts"))
+            return sum(1 for line in fh if line.strip().endswith((".m4s", ".ts")))
     except OSError:
         return 0
 
@@ -356,10 +356,12 @@ class MediaManager:
             "-i", pick["url"],
             "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
             "-f", "hls",
+            "-hls_segment_type", "fmp4",
+            "-hls_fmp4_init_filename", "init.mp4",
             "-hls_time", self.settings.live_hls_time,
             "-hls_list_size", self.settings.live_hls_list_size,
             "-hls_flags", "delete_segments+independent_segments+temp_file",
-            "-hls_segment_filename", os.path.join(out_dir, "seg%d.ts"),
+            "-hls_segment_filename", os.path.join(out_dir, "seg%d.m4s"),
             os.path.join(out_dir, "index.m3u8"),
         ]
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -375,12 +377,14 @@ class MediaManager:
         }
 
         playlist = os.path.join(out_dir, "index.m3u8")
+        init_file = os.path.join(out_dir, "init.mp4")
         started = time.time()
         deadline = started + self.settings.live_prefill_timeout
         segments = 0
         while time.time() < deadline:
             segments = _playlist_segments(playlist)
-            if segments >= self.settings.live_prefill_segments:
+            has_init = os.path.isfile(init_file) and os.path.getsize(init_file) > 0
+            if has_init and segments >= self.settings.live_prefill_segments:
                 break
             if proc.poll() is not None:
                 if segments >= 1 and _playlist_ended(playlist):
@@ -390,7 +394,7 @@ class MediaManager:
             time.sleep(0.25)
 
         segments = _playlist_segments(playlist)
-        if segments < 1:
+        if segments < 1 or not (os.path.isfile(init_file) and os.path.getsize(init_file) > 0):
             self._stop_job(job)
             raise CastError(504, "buffer_timeout", "Timed out filling the local live buffer.")
 
@@ -465,7 +469,7 @@ class MediaManager:
         ctype = {
             "m3u8": "application/vnd.apple.mpegurl",
             "mp4": "video/mp4",
-            "m4s": "video/iso.segment",
+            "m4s": "video/mp4",
             "ts": "video/mp2t",
         }[ext]
         cache = (

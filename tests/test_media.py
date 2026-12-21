@@ -76,3 +76,26 @@ def test_pick_stream_split_video_audio_remux():
     pick = pick_stream(info)
     assert pick["remux"] is not None
     assert pick["format_id"] == "137+140"
+
+
+def test_resolve_media_file_fmp4_headers(tmp_path):
+    from cast_app.config import Settings
+    from cast_app.media import MediaManager, _playlist_segments
+
+    mid = "a1b2c3d4e5f6g7h8i9j0"
+    d = tmp_path / mid
+    d.mkdir()
+    (d / "init.mp4").write_bytes(b"ftyp")
+    (d / "seg0.m4s").write_bytes(b"moof")
+    (d / "index.m3u8").write_text("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\nseg0.m4s\nseg1.m4s\n")
+
+    assert _playlist_segments(str(d / "index.m3u8")) == 2
+    mm = MediaManager(Settings(media_dir=str(tmp_path)))
+    _, ctype_m4s, cache_m4s = mm.resolve_media_file(mid, "seg0.m4s")
+    _, ctype_mp4, _ = mm.resolve_media_file(mid, "init.mp4")
+    _, ctype_m3u8, cache_m3u8 = mm.resolve_media_file(mid, "index.m3u8")
+    assert ctype_m4s == "video/mp4"
+    assert ctype_mp4 == "video/mp4"
+    assert "max-age=60" in cache_m4s
+    assert ctype_m3u8 == "application/vnd.apple.mpegurl"
+    assert "no-cache" in cache_m3u8

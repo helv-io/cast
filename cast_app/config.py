@@ -28,10 +28,10 @@ class Settings:
     data_dir: str = "/data"
     media_dir: str = "/tmp/cast-media"
     media_ttl: int = 21600
-    live_prefill_segments: int = 5
+    live_prefill_segments: int = 6
     live_prefill_timeout: float = 35.0
-    live_hls_time: str = "4"
-    live_hls_list_size: str = "10"
+    live_hls_time: str = "2"
+    live_hls_list_size: str = "20"
     ytdlp_timeout: int = 60
     default_target: str = ""
 
@@ -64,10 +64,10 @@ def load_settings() -> Settings:
         data_dir=os.environ.get("CAST_DATA_DIR", "/data").strip() or "/data",
         media_dir=os.environ.get("CAST_MEDIA_DIR", "/tmp/cast-media").strip() or "/tmp/cast-media",
         media_ttl=int(os.environ.get("CAST_MEDIA_TTL", "21600")),
-        live_prefill_segments=int(os.environ.get("CAST_LIVE_PREFILL_SEGMENTS", "5")),
+        live_prefill_segments=int(os.environ.get("CAST_LIVE_PREFILL_SEGMENTS", "6")),
         live_prefill_timeout=float(os.environ.get("CAST_LIVE_PREFILL_TIMEOUT", "35")),
-        live_hls_time=os.environ.get("CAST_LIVE_HLS_TIME", "4").strip() or "4",
-        live_hls_list_size=os.environ.get("CAST_LIVE_HLS_LIST_SIZE", "10").strip() or "10",
+        live_hls_time=os.environ.get("CAST_LIVE_HLS_TIME", "2").strip() or "2",
+        live_hls_list_size=os.environ.get("CAST_LIVE_HLS_LIST_SIZE", "20").strip() or "20",
         ytdlp_timeout=int(os.environ.get("CAST_YTDLP_TIMEOUT", "60")),
         default_target=(
             os.environ.get("CAST_DEFAULT_TARGET")
