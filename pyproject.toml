@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cast-app"
+version = "1.0.0"
+description = "Self-hosted media casting gateway with Home Assistant dynamic targets, local live HLS buffering, and standalone Chromecast fallback."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115.0",
+  "httpx>=0.28.0",
+  "pychromecast>=14.0.0",
+  "python-multipart>=0.0.18",
+  "uvicorn>=0.34.0",
+  "yt-dlp[default]>=2025.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["cast_app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,476 @@
+"""URL sanitization, yt-dlp stream resolution, and local ffmpeg HLS buffering/remux."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+from typing import Any
+from urllib.parse import urlsplit
+
+from .config import Settings
+from .errors import CastError
+
+log = logging.getLogger("cast.media")
+
+URL_RE = re.compile(r"https?://[^\s<>\"'\u201c\u201d\u2018\u2019]+", re.I)
+MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+MEDIA_NAME_RE = re.compile(r"^(index\.m3u8|init\.mp4|seg\d+\.m4s|seg\d+\.ts)$")
+
+_BLOCKED_SUFFIXES = (".local", ".internal", ".lan", ".home.arpa")
+_QUALITY_MAX_HEIGHT = {"best": None, "4k": None, "1080p": 1080, "720p": 720}
+
+
+def extract_url(value: Any) -> str:
+    """Extract and validate an external http(s) URL, blocking loopback/private/LAN targets."""
+    if isinstance(value, list):
+        value = " ".join(str(v) for v in value)
+    if not isinstance(value, str):
+        raise CastError(400, "missing_url", "Send a 'url' string.")
+    match = URL_RE.search(value)
+    if not match:
+        raise CastError(400, "no_url_found", "No http(s) URL found in 'url'.")
+    url = match.group(0).rstrip(".,;:!?)]}'\"")
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if not host or host == "localhost" or host.endswith(_BLOCKED_SUFFIXES):
+        raise CastError(400, "unsupported_url", "That URL host is not allowed.")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise CastError(400, "unsupported_url", "That URL host is not allowed.")
+    except ValueError:
+        pass
+    return url
+
+
+def ytdlp_info(url: str, timeout: int = 60) -> dict[str, Any]:
+    """Resolve media metadata via yt-dlp without downloading."""
+    cmd = ["yt-dlp", "-J", "--no-warnings", "--no-playlist", "--socket-timeout", "15", url]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise CastError(504, "resolve_timeout", "Timed out resolving the video URL.")
+    if proc.returncode != 0 or not proc.stdout.strip():
+        lines = (proc.stderr or "").strip().splitlines()
+        last = lines[-1] if lines else "yt-dlp failed"
+        last = re.sub(r"^ERROR:\s*", "", last)
+        raise CastError(422, "unsupported_or_unavailable", last[:300])
+    try:
+        info = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        raise CastError(502, "resolver_error", "Could not parse yt-dlp output.")
+    if info.get("_type") == "playlist" and info.get("entries"):
+        info = info["entries"][0]
+    return info
+
+
+def _height(fmt: dict[str, Any]) -> int:
+    return int(fmt.get("height") or 0)
+
+
+def _vcodec(fmt: dict[str, Any]) -> str:
+    return (fmt.get("vcodec") or "none").lower()
+
+
+def _acodec(fmt: dict[str, Any]) -> str:
+    return (fmt.get("acodec") or "none").lower()
+
+
+def _is_hls(fmt: dict[str, Any]) -> bool:
+    return str(fmt.get("protocol") or "").startswith("m3u8")
+
+
+def _is_variant(fmt: dict[str, Any]) -> bool:
+    return bool(fmt.get("manifest_url")) and fmt.get("manifest_url") != fmt.get("url")
+
+
+def _video_rank(fmt: dict[str, Any]) -> tuple[int, int, float]:
+    vc = _vcodec(fmt)
+    h264 = 1 if vc.startswith(("avc1", "h264")) else 0
+    return (_height(fmt), h264, float(fmt.get("tbr") or 0))
+
+
+def _apply_quality_cap(formats: list[dict[str, Any]], quality: str) -> list[dict[str, Any]]:
+    max_h = _QUALITY_MAX_HEIGHT.get((quality or "best").strip().lower())
+    if not max_h:
+        return formats
+    capped = [f for f in formats if _height(f) == 0 or _height(f) <= max_h]
+    return capped or formats
+
+
+def pick_stream(info: dict[str, Any], quality: str = "best") -> dict[str, Any]:
+    """Choose the best castable stream, preferring live local HLS buffering for live HLS."""
+    formats = [f for f in info.get("formats") or [] if f.get("url")]
+    formats = _apply_quality_cap(formats, quality)
+    live = info.get("live_status") == "is_live" or bool(info.get("is_live"))
+    title = info.get("title") or ""
+
+    # 1. Muxed HLS variants (live broadcasts, Periscope, Twitch, direct HLS)
+    hls_muxed = [f for f in formats if _is_hls(f) and _vcodec(f) != "none" and _acodec(f) != "none"]
+    if hls_muxed:
+        best = max(hls_muxed, key=_video_rank)
+        chosen_url = (
+            best.get("manifest_url")
+            if best.get("manifest_url") and not _is_variant(best)
+            else best["url"]
+        )
+        return {
+            "url": chosen_url,
+            "content_type": "application/x-mpegURL",
+            "stream_type": "LIVE" if live else "BUFFERED",
+            "format_id": best.get("format_id"),
+            "height": _height(best),
+            "width": best.get("width"),
+            "title": title,
+            "live": live,
+            "remux": None,
+            "vcodec": _vcodec(best),
+            "headers": best.get("http_headers") or {},
+            "live_buffer": bool(live),
+        }
+
+    # 2. Progressive muxed files (MP4/H.264)
+    prog = [
+        f for f in formats
+        if not _is_hls(f)
+        and _vcodec(f) != "none"
+        and _acodec(f) != "none"
+        and str(f.get("protocol") or "https").startswith(("http", "https"))
+    ]
+    if prog:
+        mp4 = (
+            [f for f in prog if f.get("ext") == "mp4" and _vcodec(f).startswith(("avc1", "h264"))]
+            or [f for f in prog if f.get("ext") == "mp4"]
+            or prog
+        )
+        best = max(mp4, key=_video_rank)
+        ctype = "video/mp4" if best.get("ext") == "mp4" else f"video/{best.get('ext') or 'mp4'}"
+        return {
+            "url": best["url"],
+            "content_type": ctype,
+            "stream_type": "BUFFERED",
+            "format_id": best.get("format_id"),
+            "height": _height(best),
+            "width": best.get("width"),
+            "title": title,
+            "live": live,
+            "remux": None,
+            "vcodec": _vcodec(best),
+            "headers": best.get("http_headers") or {},
+            "live_buffer": False,
+        }
+
+    # 3. Separate video + audio (YouTube, Vimeo): lossless fMP4 HLS remux
+    vids = [f for f in formats if _vcodec(f) != "none" and _acodec(f) == "none"]
+    auds = [f for f in formats if _vcodec(f) == "none" and _acodec(f) != "none"]
+    if vids and auds:
+        h264 = [f for f in vids if _vcodec(f).startswith(("avc1", "h264"))]
+        cand = h264 if h264 and max(_height(f) for f in h264) >= 1080 else vids
+        vid = max(cand, key=_video_rank)
+        aac = [f for f in auds if _acodec(f).startswith("mp4a")] or auds
+        aud = max(aac, key=lambda f: float(f.get("abr") or f.get("tbr") or 0))
+        return {
+            "url": None,
+            "content_type": "application/x-mpegURL",
+            "stream_type": "LIVE" if live else "BUFFERED",
+            "format_id": f"{vid.get('format_id')}+{aud.get('format_id')}",
+            "height": _height(vid),
+            "width": vid.get("width"),
+            "title": title,
+            "live": live,
+            "vcodec": _vcodec(vid),
+            "live_buffer": False,
+            "remux": {
+                "video": vid["url"],
+                "audio": aud["url"],
+                "video_headers": vid.get("http_headers") or {},
+                "audio_headers": aud.get("http_headers") or {},
+            },
+        }
+
+    # 4. Fallback: top-level URL
+    if info.get("url"):
+        proto = str(info.get("protocol") or "")
+        hls = proto.startswith("m3u8")
+        return {
+            "url": info["url"],
+            "content_type": "application/x-mpegURL" if hls else "video/mp4",
+            "stream_type": "LIVE" if live else "BUFFERED",
+            "format_id": info.get("format_id"),
+            "height": int(info.get("height") or 0),
+            "width": info.get("width"),
+            "title": title,
+            "live": live,
+            "remux": None,
+            "vcodec": (info.get("vcodec") or "").lower(),
+            "live_buffer": bool(live and hls),
+        }
+
+    raise CastError(422, "no_playable_stream", "No playable video stream found at that URL.")
+
+
+def format_resolution(pick: dict[str, Any]) -> str | None:
+    height = pick.get("height") or 0
+    if not height:
+        return None
+    labels = {2160: "4K", 1440: "1440p", 1080: "1080p", 720: "720p", 480: "480p"}
+    suffix = f" ({labels[height]})" if height in labels else ""
+    return f"{pick.get('width')}x{height}{suffix}"
+
+
+def _hdr_args(headers: dict[str, Any]) -> list[str]:
+    ua = headers.get("User-Agent")
+    rest = {k: v for k, v in headers.items() if k.lower() != "user-agent"}
+    args: list[str] = []
+    if ua:
+        args += ["-user_agent", str(ua)]
+    if rest:
+        args += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in rest.items())]
+    return args
+
+
+def _playlist_segments(playlist_path: str) -> int:
+    try:
+        with open(playlist_path, "r", encoding="utf-8", errors="ignore") as fh:
+            return sum(1 for line in fh if line.strip().endswith(".ts"))
+    except OSError:
+        return 0
+
+
+def _playlist_ended(playlist_path: str) -> bool:
+    try:
+        with open(playlist_path, "r", encoding="utf-8", errors="ignore") as fh:
+            return "#EXT-X-ENDLIST" in fh.read()
+    except OSError:
+        return False
+
+
+class MediaManager:
+    """Manages local ffmpeg live HLS buffers and lossless remux jobs per target."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._procs: dict[str, subprocess.Popen[bytes]] = {}
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._locks: dict[str, threading.Lock] = {}
+        self._guard = threading.Lock()
+
+    def target_lock(self, target_id: str) -> threading.Lock:
+        with self._guard:
+            return self._locks.setdefault(target_id, threading.Lock())
+
+    def cleanup_media(self) -> None:
+        now = time.time()
+        try:
+            for name in os.listdir(self.settings.media_dir):
+                path = os.path.join(self.settings.media_dir, name)
+                if now - os.path.getmtime(path) > self.settings.media_ttl:
+                    proc = self._procs.pop(name, None)
+                    if proc and proc.poll() is None:
+                        proc.kill()
+                    shutil.rmtree(path, ignore_errors=True)
+        except FileNotFoundError:
+            pass
+
+    def _stop_job(self, job: dict[str, Any] | None) -> None:
+        if not job:
+            return
+        mid = job.get("mid")
+        proc = job.get("proc")
+        if mid:
+            self._procs.pop(mid, None)
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if mid:
+            shutil.rmtree(os.path.join(self.settings.media_dir, mid), ignore_errors=True)
+
+    def stop_target_job(self, target_id: str) -> bool:
+        job = self._jobs.pop(target_id, None)
+        if not job:
+            return False
+        self._stop_job(job)
+        return True
+
+    def register_job(self, target_id: str, job: dict[str, Any]) -> None:
+        self._jobs[target_id] = job
+
+    def active_jobs_summary(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for target_id, job in list(self._jobs.items()):
+            proc = job.get("proc")
+            alive = bool(proc and proc.poll() is None)
+            out.append(
+                {
+                    "target_id": target_id,
+                    "target_name": job.get("target_name", target_id),
+                    "mid": job.get("mid"),
+                    "title": job.get("title", ""),
+                    "mode": job.get("mode", "live_buffer"),
+                    "running": alive,
+                    "started_at": job.get("started_at"),
+                }
+            )
+        return out
+
+    def _log_stderr(self, target_id: str, mid: str, proc: subprocess.Popen[bytes]) -> None:
+        def _reader() -> None:
+            try:
+                if proc.stderr is None:
+                    return
+                for raw in proc.stderr:
+                    line = raw.decode(errors="replace").strip()
+                    if line:
+                        log.warning("ffmpeg[%s/%s]: %s", target_id, mid[:8], line[:240])
+            except Exception:
+                pass
+
+        threading.Thread(target=_reader, daemon=True).start()
+
+    def start_live_buffer(self, target_id: str, target_name: str, pick: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Relay a live HLS stream through a local ffmpeg -c copy HLS ring buffer."""
+        os.makedirs(self.settings.media_dir, exist_ok=True)
+        self.cleanup_media()
+        mid = secrets.token_urlsafe(18)
+        out_dir = os.path.join(self.settings.media_dir, mid)
+        os.makedirs(out_dir)
+
+        cmd = [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning",
+            "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+            "-rw_timeout", "15000000",
+            "-fflags", "+genpts+discardcorrupt",
+            "-seg_max_retry", "5",
+            *_hdr_args(pick.get("headers") or {}),
+            "-i", pick["url"],
+            "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+            "-f", "hls",
+            "-hls_time", self.settings.live_hls_time,
+            "-hls_list_size", self.settings.live_hls_list_size,
+            "-hls_flags", "delete_segments+independent_segments+temp_file",
+            "-hls_segment_filename", os.path.join(out_dir, "seg%d.ts"),
+            os.path.join(out_dir, "index.m3u8"),
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self._procs[mid] = proc
+        self._log_stderr(target_id, mid, proc)
+        job = {
+            "mid": mid,
+            "proc": proc,
+            "target_name": target_name,
+            "title": pick.get("title") or "",
+            "mode": "live_buffer",
+            "started_at": int(time.time()),
+        }
+
+        playlist = os.path.join(out_dir, "index.m3u8")
+        started = time.time()
+        deadline = started + self.settings.live_prefill_timeout
+        segments = 0
+        while time.time() < deadline:
+            segments = _playlist_segments(playlist)
+            if segments >= self.settings.live_prefill_segments:
+                break
+            if proc.poll() is not None:
+                if segments >= 1 and _playlist_ended(playlist):
+                    break
+                self._stop_job(job)
+                raise CastError(502, "buffer_failed", "The local live buffer stopped before it filled.")
+            time.sleep(0.25)
+
+        segments = _playlist_segments(playlist)
+        if segments < 1:
+            self._stop_job(job)
+            raise CastError(504, "buffer_timeout", "Timed out filling the local live buffer.")
+
+        url = f"{self.settings.public_url}/media/{mid}/index.m3u8"
+        info = {
+            "job": job,
+            "segments": segments,
+            "prefill_sec": round(time.time() - started, 2),
+        }
+        return url, info
+
+    def start_remux(self, target_id: str, target_name: str, pick: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Losslessly remux separate video + audio streams into local fMP4 HLS."""
+        os.makedirs(self.settings.media_dir, exist_ok=True)
+        self.cleanup_media()
+        remux = pick["remux"]
+        mid = secrets.token_urlsafe(18)
+        out_dir = os.path.join(self.settings.media_dir, mid)
+        os.makedirs(out_dir)
+
+        cmd = [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            *_hdr_args(remux["video_headers"]), "-i", remux["video"],
+            *_hdr_args(remux["audio_headers"]), "-i", remux["audio"],
+            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+            "-f", "hls", "-hls_time", "4", "-hls_segment_type", "fmp4",
+            "-hls_playlist_type", "event", "-hls_flags", "independent_segments",
+            "-hls_fmp4_init_filename", "init.mp4",
+            "-hls_segment_filename", os.path.join(out_dir, "seg%d.m4s"),
+            os.path.join(out_dir, "index.m3u8"),
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self._procs[mid] = proc
+        job = {
+            "mid": mid,
+            "proc": proc,
+            "target_name": target_name,
+            "title": pick.get("title") or "",
+            "mode": "remux",
+            "started_at": int(time.time()),
+        }
+
+        playlist = os.path.join(out_dir, "index.m3u8")
+        deadline = time.time() + 25.0
+        while time.time() < deadline:
+            if (
+                os.path.exists(playlist)
+                and os.path.getsize(playlist) > 0
+                and (os.path.exists(os.path.join(out_dir, "seg1.m4s")) or proc.poll() is not None)
+            ):
+                break
+            if proc.poll() is not None and not os.path.exists(playlist):
+                err_out = (proc.stderr.read() if proc.stderr else b"") or b""
+                lines = err_out.decode(errors="replace").strip().splitlines()
+                self._stop_job(job)
+                raise CastError(502, "remux_failed", (lines[-1] if lines else "ffmpeg failed")[:300])
+            time.sleep(0.25)
+
+        if not os.path.exists(playlist):
+            self._stop_job(job)
+            raise CastError(504, "remux_timeout", "Timed out preparing the stream.")
+
+        return f"{self.settings.public_url}/media/{mid}/index.m3u8", job
+
+    def resolve_media_file(self, mid: str, name: str) -> tuple[str, str, str] | None:
+        if not MEDIA_ID_RE.match(mid) or not MEDIA_NAME_RE.match(name):
+            return None
+        path = os.path.join(self.settings.media_dir, mid, name)
+        if not os.path.isfile(path):
+            return None
+        ext = name.rsplit(".", 1)[1]
+        ctype = {
+            "m3u8": "application/vnd.apple.mpegurl",
+            "mp4": "video/mp4",
+            "m4s": "video/iso.segment",
+            "ts": "video/mp2t",
+        }[ext]
+        cache = (
+            "public, max-age=60"
+            if ext in ("ts", "m4s", "mp4")
+            else "no-cache, no-store, must-revalidate"
+        )
+        return path, ctype, cache
