@@ -6,6 +6,8 @@ Releases are cut with `tools/release X.Y.Z`, which bumps the version, commits `V
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-21
+
 ### Added
 
 - Android share flow: cast is an installable web app named **Cast to TV** with a Web Share Target. Sharing a link from Android opens a page that lists the displays from `GET /tvs` and casts the shared link to the one you tap with `POST /play`, using the dashboard sign-in
@@ -87,7 +89,8 @@ Releases are cut with `tools/release X.Y.Z`, which bumps the version, commits `V
 
 - Initial release: Home Assistant targets, OAuth2 sign-in, Chromecast fallback, local live HLS buffer and iOS Shortcut guide
 
-[Unreleased]: https://github.com/helv-io/cast/compare/v1.0.7...HEAD
+[Unreleased]: https://github.com/helv-io/cast/compare/v1.0.8...HEAD
+[1.0.8]: https://github.com/helv-io/cast/compare/v1.0.7...v1.0.8
 [1.0.7]: https://github.com/helv-io/cast/compare/v1.0.6...v1.0.7
 [1.0.6]: https://github.com/helv-io/cast/releases/tag/v1.0.6
 [1.0.5]: https://github.com/helv-io/cast/compare/v1.0.5...v1.0.6
