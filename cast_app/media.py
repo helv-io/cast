@@ -381,6 +381,143 @@ def _playlist_ended(playlist_path: str) -> bool:
         return False
 
 
+
+_SEG_NUM_RE = re.compile(r"(\d+)\.(?:m4s|ts)$")
+
+
+def parse_playlist_full(playlist_path: str) -> dict[str, Any]:
+    """Parse an ffmpeg HLS playlist: media sequence, target duration, map URI, segments, ended."""
+    out: dict[str, Any] = {"media_sequence": 0, "target_duration": 2, "map": None, "segments": [], "ended": False}
+    pending: float | None = None
+    try:
+        with open(playlist_path, "r", encoding="utf-8", errors="ignore") as fh:
+            lines = [ln.strip() for ln in fh]
+    except OSError:
+        return out
+    for line in lines:
+        if line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            try:
+                out["media_sequence"] = int(line.split(":", 1)[1])
+            except ValueError:
+                pass
+        elif line.startswith("#EXT-X-TARGETDURATION:"):
+            try:
+                out["target_duration"] = int(float(line.split(":", 1)[1]))
+            except ValueError:
+                pass
+        elif line.startswith("#EXT-X-MAP:"):
+            out["map"] = line
+        elif line.startswith("#EXTINF:"):
+            try:
+                pending = float(line[len("#EXTINF:"):].split(",", 1)[0])
+            except ValueError:
+                pending = 0.0
+        elif line == "#EXT-X-ENDLIST":
+            out["ended"] = True
+        elif line and not line.startswith("#") and line.endswith((".m4s", ".ts")):
+            m = _SEG_NUM_RE.search(line)
+            seq = int(m.group(1)) if m else out["media_sequence"] + len(out["segments"])
+            out["segments"].append({"seq": seq, "name": line, "dur": pending if pending is not None else 0.0})
+            pending = None
+    return out
+
+
+def reserve_segments_for(seconds: float, hls_time: float) -> int:
+    """Map a live buffer in seconds to held-back segments. 0 seconds means no holdback."""
+    if seconds <= 0:
+        return 0
+    return max(1, int(round(seconds / max(0.1, hls_time))))
+
+
+class LiveEdgePacer:
+    """Publish a live playlist on a steady cadence, holding a reserve of newer segments back.
+
+    The first playlist request anchors a monotonic clock and exposes everything up to
+    latest - reserve. Later requests advance the exposed end on the real segment cadence,
+    never past the newest written segment, and never backwards. If the reserve grows past
+    reserve + max_extra (upstream ran ahead), the window is nudged forward so latency
+    stays bounded.
+    """
+
+    def __init__(self, reserve: int, window: int = 14, max_extra: int = 6, default_duration: float = 2.0):
+        self.reserve = max(0, int(reserve))
+        self.window = max(3, int(window))
+        self.max_extra = max(1, int(max_extra))
+        self.default_duration = default_duration
+        self.published_end: int | None = None
+        self.media_sequence: int | None = None
+        self._next_release = 0.0
+        self._durations: dict[int, float] = {}
+        self.lock = threading.Lock()
+
+    def _avg_duration(self) -> float:
+        vals = [d for d in self._durations.values() if d > MIN_SEGMENT_SECONDS]
+        if not vals:
+            return self.default_duration
+        return sum(vals) / len(vals)
+
+    def update(self, segments: list[dict[str, Any]], now: float) -> tuple[int, int] | None:
+        """Return (window_start_seq, published_end_seq) for the segments available now."""
+        segs = [sg for sg in segments if sg["dur"] > MIN_SEGMENT_SECONDS]
+        if not segs:
+            return None
+        for sg in segs:
+            self._durations[sg["seq"]] = sg["dur"]
+        if len(self._durations) > 200:
+            for k in sorted(self._durations)[:-100]:
+                del self._durations[k]
+        first = segs[0]["seq"]
+        latest = segs[-1]["seq"]
+        if self.reserve == 0:
+            self.published_end = latest
+        elif self.published_end is None:
+            self.published_end = max(first, latest - self.reserve)
+            self._next_release = now + self._avg_duration()
+        else:
+            avg = self._avg_duration()
+            prev = self.published_end
+            end = prev
+            # Release at most the segments whose cadence time has passed, one tick at a time.
+            while now + 1e-6 >= self._next_release and end < latest:
+                end += 1
+                self._next_release += avg
+            if end >= latest and now + 1e-6 >= self._next_release:
+                # Held at the newest written segment: drop missed ticks so a later burst
+                # is released on the normal cadence instead of all at once.
+                self._next_release = now + avg
+            if latest - end > self.reserve + self.max_extra:
+                end = latest - (self.reserve + self.max_extra)
+                self._next_release = now + avg
+            if end < first:
+                end = min(first, latest)
+            self.published_end = end
+        end = min(max(self.published_end, first), latest)
+        self.published_end = end
+        start = max(first, end - self.window + 1)
+        if self.media_sequence is not None and start < self.media_sequence:
+            start = self.media_sequence
+        self.media_sequence = start
+        return start, end
+
+
+def render_paced_playlist(parsed: dict[str, Any], start: int, end: int) -> str:
+    segs = [sg for sg in parsed["segments"] if start <= sg["seq"] <= end and sg["dur"] > MIN_SEGMENT_SECONDS]
+    lines = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:7",
+        "#EXT-X-TARGETDURATION:%d" % (parsed.get("target_duration") or 2),
+        "#EXT-X-MEDIA-SEQUENCE:%d" % start,
+        "#EXT-X-INDEPENDENT-SEGMENTS",
+        parsed.get("map") or '#EXT-X-MAP:URI="init.mp4"',
+    ]
+    for sg in segs:
+        lines.append("#EXTINF:%.6f," % sg["dur"])
+        lines.append(sg["name"])
+    if parsed.get("ended") and parsed["segments"] and end >= parsed["segments"][-1]["seq"]:
+        lines.append("#EXT-X-ENDLIST")
+    return "\n".join(lines) + "\n"
+
+
 class MediaManager:
     """Manages local ffmpeg live HLS buffers and lossless remux jobs per target."""
 
@@ -390,6 +527,7 @@ class MediaManager:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
+        self._live_mids: dict[str, dict[str, Any]] = {}
 
     def target_lock(self, target_id: str) -> threading.Lock:
         with self._guard:
@@ -422,6 +560,8 @@ class MediaManager:
             except subprocess.TimeoutExpired:
                 proc.kill()
         if mid:
+            with self._guard:
+                self._live_mids.pop(mid, None)
             shutil.rmtree(os.path.join(self.settings.media_dir, mid), ignore_errors=True)
 
     def stop_target_job(self, target_id: str) -> bool:
@@ -466,8 +606,32 @@ class MediaManager:
 
         threading.Thread(target=_reader, daemon=True).start()
 
-    def start_live_buffer(self, target_id: str, target_name: str, pick: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    def live_buffer_plan(self, seconds: float | None = None) -> dict[str, int]:
+        """Map live buffer seconds to reserve, prefill, and ring size (segments)."""
+        try:
+            hls_time = float(self.settings.live_hls_time)
+        except ValueError:
+            hls_time = 2.0
+        secs = self.settings.live_buffer_seconds if seconds is None else float(seconds)
+        secs = min(30.0, max(0.0, secs))
+        reserve = reserve_segments_for(secs, hls_time)
+        prefill = reserve + 3 if reserve else 2
+        try:
+            configured = int(self.settings.live_hls_list_size)
+        except ValueError:
+            configured = 30
+        list_size = max(configured, reserve + 20, 30)
+        return {"seconds": int(round(secs)), "reserve": reserve, "prefill": prefill, "list_size": list_size}
+
+    def start_live_buffer(
+        self,
+        target_id: str,
+        target_name: str,
+        pick: dict[str, Any],
+        live_buffer_seconds: float | None = None,
+    ) -> tuple[str, dict[str, Any]]:
         """Relay a live HLS stream through a local ffmpeg -c copy HLS ring buffer."""
+        plan = self.live_buffer_plan(live_buffer_seconds)
         os.makedirs(self.settings.media_dir, exist_ok=True)
         self.cleanup_media()
         mid = secrets.token_urlsafe(18)
@@ -489,7 +653,7 @@ class MediaManager:
             "-hls_segment_type", "fmp4",
             "-hls_fmp4_init_filename", "init.mp4",
             "-hls_time", self.settings.live_hls_time,
-            "-hls_list_size", self.settings.live_hls_list_size,
+            "-hls_list_size", str(plan["list_size"]),
             "-hls_flags", "delete_segments+independent_segments+temp_file",
             "-hls_segment_filename", os.path.join(out_dir, "seg%d.m4s"),
             os.path.join(out_dir, "index.m3u8"),
@@ -504,13 +668,21 @@ class MediaManager:
             "title": pick.get("title") or "",
             "mode": "live_buffer",
             "started_at": int(time.time()),
+            "reserve": plan["reserve"],
+            "live_buffer_seconds": plan["seconds"],
         }
+        with self._guard:
+            self._live_mids[mid] = {
+                "dir": out_dir,
+                "pacer": LiveEdgePacer(plan["reserve"]),
+                "reserve": plan["reserve"],
+            }
 
         playlist = os.path.join(out_dir, "index.m3u8")
         init_file = os.path.join(out_dir, "init.mp4")
         started = time.time()
         deadline = started + self.settings.live_prefill_timeout
-        want = max(1, self.settings.live_prefill_segments)
+        want = max(1, plan["prefill"])
 
         def _ready(min_segments: int) -> bool:
             has_init = os.path.isfile(init_file) and os.path.getsize(init_file) > 0
@@ -550,6 +722,8 @@ class MediaManager:
             "job": job,
             "segments": segments,
             "prefill_sec": round(time.time() - started, 2),
+            "live_buffer_seconds": plan["seconds"],
+            "reserve_segments": plan["reserve"],
         }
         return url, info
 
@@ -607,6 +781,33 @@ class MediaManager:
             raise CastError(504, "remux_timeout", "Timed out preparing the stream.")
 
         return f"{self.settings.public_url}/media/{mid}/index.m3u8", job
+
+    def paced_playlist(self, mid: str, now: float | None = None) -> str | None:
+        """Return the paced live-edge playlist for a live buffer job, or None to serve the file."""
+        if not MEDIA_ID_RE.match(mid):
+            return None
+        with self._guard:
+            entry = self._live_mids.get(mid)
+        if not entry:
+            return None
+        playlist = os.path.join(entry["dir"], "index.m3u8")
+        if not os.path.isfile(playlist):
+            return None
+        parsed = parse_playlist_full(playlist)
+        on_disk = []
+        for sg in parsed["segments"]:
+            try:
+                if os.path.getsize(os.path.join(entry["dir"], os.path.basename(sg["name"]))) >= MIN_SEGMENT_BYTES:
+                    on_disk.append(sg)
+            except OSError:
+                pass
+        parsed["segments"] = on_disk
+        pacer: LiveEdgePacer = entry["pacer"]
+        with pacer.lock:
+            pos = pacer.update(on_disk, time.monotonic() if now is None else now)
+            if pos is None:
+                return None
+            return render_paced_playlist(parsed, pos[0], pos[1])
 
     def resolve_media_file(self, mid: str, name: str) -> tuple[str, str, str] | None:
         if not MEDIA_ID_RE.match(mid) or not MEDIA_NAME_RE.match(name):

@@ -142,7 +142,9 @@ All endpoints except `GET /healthz` and `GET /media/{mid}/{name}` require `Autho
 | --- | --- |
 | `GET /healthz` | Unauthenticated health check (`version`, `backend`, `ha_connected`, `targets_count`). |
 | `GET /tvs` or `GET /targets` | Returns live targets (`targets` objects + `names` array for iOS Shortcuts). Pass `?refresh=true` to force mDNS refresh. |
-| `POST /play` | Resolves `url`, buffers/remuxes if needed, and starts playback on `target` (matched by entity ID, friendly name, or slug). Supports `"dry_run": true`, `"quality": "best"|"1080p"|"720p"`, and an optional `"audio_lang"` override (see `CAST_AUDIO_LANG`). |
+| `POST /play` | Resolves `url`, buffers/remuxes if needed, and starts playback on `target` (matched by entity ID, friendly name, or slug). Supports `"dry_run": true`, `"quality": "best"|"1080p"|"720p"`, and an optional `"audio_lang"` override (see `CAST_AUDIO_LANG`), and an optional `"live_buffer_seconds"` override (see `CAST_LIVE_BUFFER_SECONDS`). |
+| `GET /settings` | Returns the saved runtime settings (`live_buffer_seconds`, `reserve_segments`, `prefill_segments`). |
+| `POST /settings` or `PATCH /settings` | Saves runtime settings, for example `{"live_buffer_seconds": 8}`. |
 | `POST /stop` | Stops any local `ffmpeg` buffer for `target` and stops playback on the TV. |
 | `GET /api/status` | Returns backend mode, Home Assistant auth status, Chromecast status, and active local streams. |
 | `GET /` | Dark-mode admin dashboard for Home Assistant OAuth2 sign-in, target inspection, and quick testing. |
@@ -164,7 +166,7 @@ All endpoints except `GET /healthz` and `GET /media/{mid}/{name}` require `Autho
 | `HA_AUTO_WAKE` | `true` | Automatically call `media_player.turn_on` if target is `off` or `standby`. |
 | `CAST_CHROMECAST_MDNS` | `true` | Enable Zeroconf/mDNS discovery in standalone Chromecast mode. |
 | `CAST_TARGETS_JSON` | *(empty)* | Static JSON array of Chromecast targets for routed networks. |
-| `CAST_LIVE_PREFILL_SEGMENTS` | `6` | Number of HLS segments to buffer locally before starting TV playback. |
+| `CAST_LIVE_BUFFER_SECONDS` | `8` | Seconds of live video held back locally (0 to 30, step 2). The WebUI **Live buffer** slider saves this to `/data/settings.json`, so WebUI and iOS Shortcut casts both use it. `POST /play` accepts an optional `live_buffer_seconds` override. |
 | `CAST_AUDIO_LANG` | `original` | Audio track preference, as a comma-separated priority list. See [Audio Track Selection](#audio-track-selection). |
 
 ### Audio Track Selection
@@ -185,6 +187,14 @@ The value is a comma-separated priority list, tried left to right:
 Language codes are case-insensitive and match regional variants, so `en` matches `en`, `en-US`, and `en-GB`. Audio description (descriptive) tracks and dynamic range compressed (`drc`) tracks are only used when no normal track matches. Ties go to the higher audio bitrate.
 
 `POST /play` accepts an optional `"audio_lang"` field that overrides `CAST_AUDIO_LANG` for that request, for example `{"url": "https://www.youtube.com/watch?v=...", "target": "Living Room TV", "audio_lang": "pt,en,original"}`.
+
+### Live Buffer
+
+Live HLS streams are relayed through a local ring on disk. Cast holds back a reserve of newer segments and publishes the playlist to the TV on a steady segment cadence, so short upstream stalls or bursty segment arrivals do not make the TV skip ahead.
+
+`CAST_LIVE_BUFFER_SECONDS` sets that reserve in seconds and defaults to `8`. With 2 second segments, `8` holds back 4 segments, and playback starts after the reserve plus 3 more segments are written. `0` disables the holdback and always publishes the newest segment. The disk ring keeps at least the reserve plus 20 segments, so held-back segments are not deleted early.
+
+The **Live buffer** slider in the dashboard saves the same setting for every client, including iOS Shortcut casts.
 
 ---
 

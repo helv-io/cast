@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import threading
 import base64
 import hashlib
 import hmac
@@ -14,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from fastapi import FastAPI, Form, Header, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import __version__
 from .backends import ChromecastBackend, HomeAssistantBackend, Target, TargetBackend, match_target
@@ -25,6 +27,60 @@ from .web import render_dashboard_page, render_login_page
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("cast")
+
+
+def _clamp_buffer_seconds(value: Any) -> float | None:
+    """Parse live_buffer_seconds: even seconds from 0 to 30. None if invalid."""
+    try:
+        secs = float(value)
+    except (TypeError, ValueError):
+        return None
+    if secs != secs or secs < 0 or secs > 30:
+        return None
+    return float(int(round(secs / 2.0)) * 2)
+
+
+class RuntimeSettings:
+    """Persisted runtime settings shared by the WebUI, API, and iOS Shortcut casts."""
+
+    def __init__(self, data_dir: str, default_seconds: float):
+        self.path = os.path.join(data_dir, "settings.json")
+        self.default_seconds = _clamp_buffer_seconds(default_seconds)
+        if self.default_seconds is None:
+            self.default_seconds = 8.0
+        self._lock = threading.Lock()
+
+    def live_buffer_seconds(self) -> float:
+        with self._lock:
+            try:
+                with open(self.path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                val = _clamp_buffer_seconds(data.get("live_buffer_seconds"))
+                if val is not None:
+                    return val
+            except (OSError, ValueError, AttributeError):
+                pass
+        return self.default_seconds
+
+    def set_live_buffer_seconds(self, seconds: float) -> float:
+        with self._lock:
+            data: dict[str, Any] = {}
+            try:
+                with open(self.path, "r", encoding="utf-8") as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    data = loaded
+            except (OSError, ValueError):
+                pass
+            data["live_buffer_seconds"] = int(seconds) if float(seconds).is_integer() else seconds
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.path)
+        return float(seconds)
+
 
 SESSION_COOKIE = "cast_session"
 OAUTH_STATE_COOKIE = "cast_oauth_state"
@@ -66,6 +122,7 @@ def create_app(
     ha = ha_backend or HomeAssistantBackend(cfg)
     cc = chromecast_backend or ChromecastBackend(cfg)
     media = media_manager or MediaManager(cfg)
+    runtime = RuntimeSettings(cfg.data_dir, cfg.live_buffer_seconds)
     pool = ThreadPoolExecutor(max_workers=4)
 
     app = FastAPI(title="Cast", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
@@ -199,6 +256,12 @@ def create_app(
         dry_run = bool(data.get("dry_run", False))
         quality = str(data.get("quality") or "best")
         audio_lang = str(data.get("audio_lang") or cfg.audio_lang or "original")
+        if data.get("live_buffer_seconds") is not None:
+            live_buffer_seconds = _clamp_buffer_seconds(data.get("live_buffer_seconds"))
+            if live_buffer_seconds is None:
+                return _err(400, "invalid_live_buffer_seconds", "live_buffer_seconds must be between 0 and 30.")
+        else:
+            live_buffer_seconds = runtime.live_buffer_seconds()
 
         loop = asyncio.get_running_loop()
         backend = active_backend()
@@ -222,6 +285,7 @@ def create_app(
             "content_type": pick["content_type"],
             "format_id": pick.get("format_id"),
             "audio_lang": audio_lang,
+            "live_buffer_seconds": live_buffer_seconds,
             "dry_run": dry_run,
         }
         if pick.get("audio_language"):
@@ -236,7 +300,9 @@ def create_app(
                 extra: dict[str, Any] = {"delivery": "direct"}
                 job: dict[str, Any] | None = None
                 if pick.get("live_buffer"):
-                    stream_url, binfo = media.start_live_buffer(target.id, target.name, pick)
+                    stream_url, binfo = media.start_live_buffer(
+                        target.id, target.name, pick, live_buffer_seconds=live_buffer_seconds
+                    )
                     job = binfo.pop("job")
                     extra = {"delivery": "local_live_buffer", "buffer": binfo}
                 elif pick.get("remux"):
@@ -297,10 +363,75 @@ def create_app(
         target = await loop.run_in_executor(pool, _stop_all)
         return {"ok": True, "target": target.id, "target_name": target.name, "stopped": True}
 
+    # ---------------------------------------------------------------- Runtime Settings
+
+    def _settings_payload() -> dict[str, Any]:
+        secs = runtime.live_buffer_seconds()
+        plan = media.live_buffer_plan(secs)
+        return {
+            "ok": True,
+            "live_buffer_seconds": int(secs),
+            "reserve_segments": plan["reserve"],
+            "prefill_segments": plan["prefill"],
+        }
+
+    @app.get("/settings")
+    def get_settings(
+        request: Request,
+        authorization: str | None = Header(None),
+        x_cast_token: str | None = Header(None),
+    ) -> Any:
+        if not authorized(request, authorization, x_cast_token):
+            return _err(401, "unauthorized", "Missing or invalid token.")
+        return _settings_payload()
+
+    async def _update_settings(
+        request: Request,
+        authorization: str | None,
+        x_cast_token: str | None,
+    ) -> Any:
+        if not authorized(request, authorization, x_cast_token):
+            return _err(401, "unauthorized", "Missing or invalid token.")
+        data = await read_json(request)
+        if "live_buffer_seconds" not in data:
+            return _err(400, "invalid_settings", "Provide live_buffer_seconds.")
+        secs = _clamp_buffer_seconds(data.get("live_buffer_seconds"))
+        if secs is None:
+            return _err(400, "invalid_live_buffer_seconds", "live_buffer_seconds must be between 0 and 30.")
+        runtime.set_live_buffer_seconds(secs)
+        return _settings_payload()
+
+    @app.post("/settings")
+    async def post_settings(
+        request: Request,
+        authorization: str | None = Header(None),
+        x_cast_token: str | None = Header(None),
+    ) -> Any:
+        return await _update_settings(request, authorization, x_cast_token)
+
+    @app.patch("/settings")
+    async def patch_settings(
+        request: Request,
+        authorization: str | None = Header(None),
+        x_cast_token: str | None = Header(None),
+    ) -> Any:
+        return await _update_settings(request, authorization, x_cast_token)
+
     # ---------------------------------------------------------------- Media Serving
 
     @app.get("/media/{mid}/{name}")
     def serve_media(mid: str, name: str) -> Any:
+        if name == "index.m3u8":
+            paced = media.paced_playlist(mid)
+            if paced is not None:
+                return Response(
+                    paced,
+                    media_type="application/vnd.apple.mpegurl",
+                    headers={
+                        "Cache-Control": "no-cache, no-store, must-revalidate",
+                        "Access-Control-Allow-Origin": "*",
+                    },
+                )
         resolved = media.resolve_media_file(mid, name)
         if not resolved:
             return _err(404, "not_found", "Not found.")
@@ -336,6 +467,7 @@ def create_app(
                 targets=targets_list,
                 targets_error=targets_error,
                 active_jobs=media.active_jobs_summary(),
+                live_buffer_seconds=int(runtime.live_buffer_seconds()),
                 notice=notice,
             )
         )

@@ -94,6 +94,10 @@ input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-of
 #cast-result{margin-top:8px;font-size:13px;color:var(--dim);min-height:1.2em}
 #cast-result.bad{color:var(--bad)}
 #cast-result.ok{color:var(--ok)}
+.buffer{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:13px;color:var(--dim)}
+.buffer label{white-space:nowrap}
+.buffer output{font-family:var(--mono);color:var(--fg);min-width:3ch;text-align:right}
+.buffer input[type=range]{flex:0 1 220px;width:220px;height:2px;padding:0;border:0;background:var(--line);accent-color:var(--acc);cursor:pointer}
 
 .login{width:min(420px,100%)}
 .login .card{margin:0;padding:22px 22px 24px}
@@ -168,6 +172,7 @@ def render_dashboard_page(
     targets_error: str,
     active_jobs: list[dict[str, Any]],
     notice: str = "",
+    live_buffer_seconds: int = 8,
 ) -> str:
     notice_map = {
         "ha_connected": ("Connected to Home Assistant via OAuth2.", "ok"),
@@ -284,6 +289,11 @@ def render_dashboard_page(
       </select>
       <button type="submit" class="accent">Cast</button>
     </form>
+    <div class="buffer">
+      <label for="live-buffer">Live buffer</label>
+      <input id="live-buffer" type="range" min="0" max="30" step="2" value="{int(live_buffer_seconds)}">
+      <output id="live-buffer-value" for="live-buffer">{int(live_buffer_seconds)}s</output>
+    </div>
     <div id="cast-result"></div>
   </section>
 
@@ -300,6 +310,16 @@ document.querySelectorAll('[data-stop]').forEach((btn) => {{
       body: JSON.stringify({{ target: btn.dataset.stop }})
     }});
     if (res.ok) location.reload();
+  }});
+}});
+const bufferSlider = document.getElementById('live-buffer');
+const bufferValue = document.getElementById('live-buffer-value');
+bufferSlider.addEventListener('input', () => {{ bufferValue.textContent = bufferSlider.value + 's'; }});
+bufferSlider.addEventListener('change', async () => {{
+  await fetch('/settings', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ live_buffer_seconds: Number(bufferSlider.value) }})
   }});
 }});
 document.getElementById('cast-form').addEventListener('submit', async (e) => {{

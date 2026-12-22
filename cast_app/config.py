@@ -29,9 +29,10 @@ class Settings:
     media_dir: str = "/tmp/cast-media"
     media_ttl: int = 21600
     live_prefill_segments: int = 6
+    live_buffer_seconds: float = 8.0
     live_prefill_timeout: float = 35.0
     live_hls_time: str = "2"
-    live_hls_list_size: str = "20"
+    live_hls_list_size: str = "30"
     ytdlp_timeout: int = 60
     default_target: str = ""
     audio_lang: str = "original"
@@ -68,7 +69,8 @@ def load_settings() -> Settings:
         live_prefill_segments=int(os.environ.get("CAST_LIVE_PREFILL_SEGMENTS", "6")),
         live_prefill_timeout=float(os.environ.get("CAST_LIVE_PREFILL_TIMEOUT", "35")),
         live_hls_time=os.environ.get("CAST_LIVE_HLS_TIME", "2").strip() or "2",
-        live_hls_list_size=os.environ.get("CAST_LIVE_HLS_LIST_SIZE", "20").strip() or "20",
+        live_hls_list_size=os.environ.get("CAST_LIVE_HLS_LIST_SIZE", "30").strip() or "30",
+        live_buffer_seconds=float(os.environ.get("CAST_LIVE_BUFFER_SECONDS", "8")),
         ytdlp_timeout=int(os.environ.get("CAST_YTDLP_TIMEOUT", "60")),
         default_target=(
             os.environ.get("CAST_DEFAULT_TARGET")
