@@ -219,6 +219,8 @@ Live HLS streams are relayed through a local ring buffer. Cast holds back a rese
 
 The **Live buffer** slider in the dashboard saves the same setting for every client, including iOS Shortcut casts.
 
+**Automatic per-display buffer:** while a live stream plays through Home Assistant, cast reads the display's player state about every 0.2 seconds. If the display keeps switching from playing to buffering (3 times within 15 seconds) after the first 20 seconds of playback, cast raises that display's own live buffer by 2 seconds, waits at least 45 seconds, and repeats while the buffering continues, up to 30 seconds. The raised value is saved per display in `/data/settings.json` and used from that display's next cast. A display always uses the larger of its automatic value and the slider, so the slider setting itself is not changed. The dashboard **Live buffer** column shows each display's automatic value when it is above the slider.
+
 The ring lives under `/tmp/cast-media` (`CAST_MEDIA_DIR`). `docker-compose.yml` mounts a 1 GB `tmpfs` there, so HLS buffer segments are kept in RAM and never written to disk, which avoids disk scratch and wear from the constant segment writes.
 
 ---

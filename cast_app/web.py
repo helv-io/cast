@@ -229,6 +229,13 @@ def _semver_newer(remote: str, local: str) -> bool:
     return _semver_tuple(remote) > _semver_tuple(local)
 
 
+def _buffer_cell(auto: int | None, global_seconds: int) -> str:
+    """Show a target's automatic live buffer when it is above the global slider."""
+    if auto and int(auto) > int(global_seconds):
+        return f"{int(auto)}s <span class=\"muted small\">auto</span>"
+    return f'<span class="muted">{int(global_seconds)}s</span>'
+
+
 def _resolution_select(target_id: str, chosen: str, learned: str) -> str:
     auto_label = f"Auto ({learned})" if learned else "Auto (Max)"
     options = [
@@ -265,7 +272,9 @@ def render_dashboard_page(
     target_max_resolution: dict[str, str] | None = None,
     learned_max_resolution: dict[str, str] | None = None,
     latest_version: str = "",
+    target_live_buffer_seconds: dict[str, int] | None = None,
 ) -> str:
+    auto_buf = target_live_buffer_seconds or {}
     chosen_res = target_max_resolution or {}
     learned_res = learned_max_resolution or {}
     ver_cls = ""
@@ -321,12 +330,13 @@ def render_dashboard_page(
                 f'<td class="id">{_esc(t["id"])}</td>'
                 f'<td class="state">{_state_pill(str(t.get("state") or "unknown"))}</td>'
                 f'<td class="res-cell">{_resolution_select(t["id"], chosen_res.get(t["id"], "auto"), learned_res.get(t["id"], ""))}</td>'
+                f'<td class="buf-cell">{_buffer_cell(auto_buf.get(t["id"]), live_buffer_seconds)}</td>'
                 f'<td class="actions-cell"><button type="button" class="small" data-stop="{_esc(t["id"])}">Stop</button></td>'
                 "</tr>"
             )
         targets_html = (
             '<div class="tablewrap"><table class="table"><thead><tr>'
-            '<th>Name</th><th>ID</th><th>State</th><th>Max resolution</th><th class="actions-th"></th>'
+            '<th>Name</th><th>ID</th><th>State</th><th>Max resolution</th><th>Live buffer</th><th class="actions-th"></th>'
             f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
         )
 
@@ -405,6 +415,7 @@ def render_dashboard_page(
       <input id="live-buffer" type="range" min="0" max="30" step="2" value="{int(live_buffer_seconds)}">
       <output id="live-buffer-value" for="live-buffer">{int(live_buffer_seconds)}s</output>
     </div>
+    <p class="muted small">Applies to every display. When a display keeps switching between playing and buffering during a live stream, cast raises that display's own live buffer by 2s at a time, up to 30s, and uses it from its next cast. A display never uses less than this slider.</p>
     <div id="cast-result"></div>
   </section>
 

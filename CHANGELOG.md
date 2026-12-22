@@ -6,6 +6,10 @@ Releases are cut with `tools/release X.Y.Z`, which bumps the version, commits `V
 
 ## [Unreleased]
 
+### Added
+
+- Automatic per-display live buffer: cast watches each display's player state during live playback and, when it keeps switching between playing and buffering, raises that display's own live buffer by 2 seconds at a time, up to 30 seconds, for its next cast. The global Live buffer slider is not changed, and the dashboard shows each display's automatic value
+
 ## [1.0.6] - 2026-12-21
 
 ### Added

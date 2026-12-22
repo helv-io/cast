@@ -19,6 +19,7 @@ from fastapi import FastAPI, Form, Header, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import __version__
+from .bufferwatch import MAX_LIVE_BUFFER_SECONDS, BufferingDetector, next_buffer_seconds
 from .backends import ChromecastBackend, HomeAssistantBackend, Target, TargetBackend, match_target
 from .config import Settings, load_settings
 from .errors import CastError
@@ -124,6 +125,33 @@ class RuntimeSettings:
             learned[target_id] = tier
             data["learned_max_resolution"] = learned
             _write_settings_file(self.path, data)
+
+    def target_live_buffer_seconds(self) -> dict[str, int]:
+        """Per-target live buffer raised automatically after repeated buffering."""
+        with self._lock:
+            data = _read_settings_file(self.path)
+        raw = data.get("target_live_buffer_seconds")
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, int] = {}
+        for k, v in raw.items():
+            val = _clamp_buffer_seconds(v)
+            if val:
+                out[str(k)] = int(val)
+        return out
+
+    def set_target_live_buffer_seconds(self, target_id: str, seconds: int) -> None:
+        with self._lock:
+            data = _read_settings_file(self.path)
+            saved = data.get("target_live_buffer_seconds") if isinstance(data.get("target_live_buffer_seconds"), dict) else {}
+            saved[target_id] = int(seconds)
+            data["target_live_buffer_seconds"] = saved
+            _write_settings_file(self.path, data)
+
+    def effective_live_buffer_seconds(self, target_id: str, base: float) -> float:
+        """The larger of the requested/global buffer and the target's automatic buffer."""
+        auto = self.target_live_buffer_seconds().get(target_id)
+        return float(max(base, auto)) if auto else float(base)
 
 def _read_settings_file(path: str) -> dict[str, Any]:
     try:
@@ -456,6 +484,54 @@ def create_app(
             runtime.set_learned_max_resolution(target_id, _height_tier(int(pick.get("height") or 0)) if int(pick.get("height") or 0) else nxt)
             log.info("learned max resolution target=%s tier=%s", target_id, nxt)
 
+    def _buffering_monitor(
+        *,
+        target_id: str,
+        gen: int,
+        backend: TargetBackend,
+    ) -> None:
+        """Watch a live playback target and raise its saved live buffer after repeated buffering.
+
+        Reads the target state only (no playback commands). The new value applies
+        to later casts on that target; the running stream is not restarted.
+        """
+        getter = getattr(backend, "target_state", None)
+        if not callable(getter):
+            return
+        detector = BufferingDetector()
+        gone = 0
+        while True:
+            # Faster than the ~0.5s playing windows seen on the affected display,
+            # so short playing states between buffering periods are not missed.
+            time.sleep(0.2)
+            if _play_gen(target_id) != gen:
+                return
+            job = next((j for j in media.active_jobs_summary() if j.get("target_id") == target_id), None)
+            if not job or not job.get("running") or job.get("mode") != "live_buffer":
+                return
+            state = _target_state_now(backend, target_id)
+            if state in ("idle", "off", "standby", "unavailable"):
+                gone += 1
+                if gone >= 8 and detector.seen_playing:
+                    return
+            else:
+                gone = 0
+            if not detector.observe(state, time.monotonic()):
+                continue
+            base = runtime.live_buffer_seconds()
+            current = runtime.effective_live_buffer_seconds(target_id, base)
+            if current >= MAX_LIVE_BUFFER_SECONDS:
+                log.info("repeated buffering target=%s live buffer already at %ds", target_id, MAX_LIVE_BUFFER_SECONDS)
+                return
+            new = next_buffer_seconds(current)
+            runtime.set_target_live_buffer_seconds(target_id, new)
+            log.info(
+                "repeated buffering target=%s auto live buffer %ds -> %ds (applies to the next cast)",
+                target_id,
+                int(current),
+                new,
+            )
+
     # ---------------------------------------------------------------- Play & Stop
 
     @app.post("/play")
@@ -509,6 +585,7 @@ def create_app(
             return target, pick, is_auto
 
         target, pick, auto_mode = await loop.run_in_executor(pool, _resolve)
+        live_buffer_seconds = runtime.effective_live_buffer_seconds(target.id, live_buffer_seconds)
 
         base: dict[str, Any] = {
             "target": target.id,
@@ -594,7 +671,13 @@ def create_app(
                 daemon=True,
             ).start()
         else:
-            _bump_play_gen(target.id)
+            gen = _bump_play_gen(target.id)
+        if base.get("delivery") == "local_live_buffer" and callable(getattr(backend, "target_state", None)):
+            threading.Thread(
+                target=_buffering_monitor,
+                kwargs={"target_id": target.id, "gen": gen, "backend": backend},
+                daemon=True,
+            ).start()
         return {"ok": True, **base}
 
     @app.post("/stop")
@@ -638,6 +721,7 @@ def create_app(
             "prefill_segments": plan["prefill"],
             "target_max_resolution": runtime.target_max_resolution(),
             "learned_max_resolution": runtime.learned_max_resolution(),
+            "target_live_buffer_seconds": runtime.target_live_buffer_seconds(),
         }
 
     @app.get("/settings")
@@ -751,6 +835,7 @@ def create_app(
                 notice=notice,
                 target_max_resolution=runtime.target_max_resolution(),
                 learned_max_resolution=runtime.learned_max_resolution(),
+                target_live_buffer_seconds=runtime.target_live_buffer_seconds(),
                 latest_version=latest_remote_version(),
             )
         )
