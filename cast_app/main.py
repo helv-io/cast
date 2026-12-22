@@ -391,7 +391,7 @@ def create_app(
                 fetches = media.segment_fetches(mid) if mid else 0
                 if fetches == 0 or state != "unknown":
                     # Give the receiver a moment; only fail if it stays away from playback.
-                    if time.time() > deadline - 6.5:
+                    if time.time() > deadline - 1.5:
                         failed = True
                         break
             time.sleep(0.7)
