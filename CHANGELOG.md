@@ -1,0 +1,87 @@
+# Changelog
+
+All notable changes to cast are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Releases are cut with `tools/release X.Y.Z`, which bumps the version, commits `Version X.Y.Z` and tags `vX.Y.Z`. Pushing the tag publishes `ghcr.io/helv-io/cast` and creates the GitHub Release with generated notes.
+
+## [Unreleased]
+
+## [1.0.6] - 2026-12-21
+
+### Added
+
+- GitHub Actions publishes the image to `ghcr.io/helv-io/cast` on every version tag, with the `vX.Y.Z`, `X.Y.Z`, `latest` and commit tags, and creates the GitHub Release
+- `tools/release` and `tools/release-version` cut releases and check that the version files match the tag
+- This changelog
+
+### Changed
+
+- `docker-compose.yml` and the README run the published image `ghcr.io/helv-io/cast:latest` instead of a local build
+
+### Fixed
+
+- The mobile lists no longer show a double border at the bottom, and iOS no longer turns stream titles into phone number links
+- A replaced live stream keeps its old segments for 90 seconds, so a Chromecast still reading them during a handoff no longer gets 404s
+- `docker-compose.yml` mounts a 1 GB `tmpfs` at `/tmp/cast-media`, so HLS buffer segments stay in RAM
+
+## [1.0.5] - 2026-12-21
+
+### Added
+
+- Per-display max resolution setting, with automatic step-down and learned caps
+- The dashboard version links to GitHub and turns yellow when a newer version exists
+
+### Fixed
+
+- Resolution step-down waits for the full monitor window
+
+## [1.0.4] - 2026-12-21
+
+### Added
+
+- Signed, shareable Cast to TV iOS Shortcut with import questions
+
+### Fixed
+
+- Mobile dashboard layout, and the live buffer slider styling
+
+## [1.0.3] - 2026-12-21
+
+### Added
+
+- Live buffer slider
+
+### Changed
+
+- Live-edge playlists are paced
+
+## [1.0.2] - 2026-12-21
+
+### Fixed
+
+- Multi-language videos prefer the original audio track
+
+## [1.0.1] - 2026-12-21
+
+### Changed
+
+- Dashboard, login, README visuals and iOS Shortcut guide restyled in the skgate design language
+
+### Fixed
+
+- Live fMP4 buffer for ADTS AAC, and the stream fails fast when ffmpeg dies
+
+## [1.0.0] - 2026-12-21
+
+### Added
+
+- Initial release: Home Assistant targets, OAuth2 sign-in, Chromecast fallback, local live HLS buffer and iOS Shortcut guide
+
+[Unreleased]: https://github.com/helv-io/cast/compare/v1.0.6...HEAD
+[1.0.6]: https://github.com/helv-io/cast/releases/tag/v1.0.6
+[1.0.5]: https://github.com/helv-io/cast/compare/v1.0.5...v1.0.6
+[1.0.4]: https://github.com/helv-io/cast/compare/v1.0.4...v1.0.5
+[1.0.3]: https://github.com/helv-io/cast/compare/v1.0.3...v1.0.4
+[1.0.2]: https://github.com/helv-io/cast/compare/v1.0.2...v1.0.3
+[1.0.1]: https://github.com/helv-io/cast/compare/v1.0.1...v1.0.2
+[1.0.0]: https://github.com/helv-io/cast/releases/tag/v1.0.0

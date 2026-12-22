@@ -69,13 +69,23 @@ iPhone Share Sheet (4-action Shortcut)
    HA_URL=http://homeassistant.local:8123
    ```
 
-3. Start the container:
+3. Pull the published image (`ghcr.io/helv-io/cast:latest`) and start the container:
 
    ```bash
-   docker compose up -d --build
+   docker compose pull
+   docker compose up -d
    ```
 
 4. Open `https://cast.example.com/`, sign in with `CAST_TOKEN`, and click **Sign in with Home Assistant** (or set `HA_TOKEN` in `.env` for headless setup).
+
+To upgrade, run `docker compose pull && docker compose up -d`.
+
+Image tags:
+
+- `latest`: the newest stable release.
+- `X.Y.Z` and `vX.Y.Z`: one specific release, for example `ghcr.io/helv-io/cast:1.0.6`.
+
+Every release is listed on the [GitHub Releases](https://github.com/helv-io/cast/releases) page and in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -221,6 +231,14 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 pytest -v
 ```
+
+To build the image locally for development only, run `docker build -t cast:dev .`. Normal deployments run the published `ghcr.io/helv-io/cast:latest` image.
+
+### Releasing
+
+1. Run `tools/release X.Y.Z`. It bumps the version in `pyproject.toml` and `cast_app/__init__.py`, checks they agree, runs the tests, commits `Version X.Y.Z` and tags `vX.Y.Z`.
+2. Update `CHANGELOG.md` and push `main` and the tag: `git push origin main && git push origin vX.Y.Z`.
+3. The Release workflow checks that the version files match the tag, runs the tests, and publishes `ghcr.io/helv-io/cast` for amd64 and arm64 with the tags `vX.Y.Z`, `X.Y.Z`, `latest` and the commit. It also creates the GitHub Release page with generated notes.
 
 ## License
 

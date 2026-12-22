@@ -1,6 +1,6 @@
 services:
   cast:
-    build: .
+    image: ghcr.io/helv-io/cast:latest
     container_name: cast
     restart: unless-stopped
     ports:

@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+# Fails unless the version in pyproject.toml and cast_app/__init__.py matches the tag (vX.Y.Z or X.Y.Z).
+# Used by the version-gate job in .github/workflows/release.yml and by tools/release.
+import re
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+tag = sys.argv[1] if len(sys.argv) > 1 else ""
+want = tag[1:] if tag.startswith("v") else tag
+if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", want):
+    sys.exit(f"error: {tag!r} is not a version tag like v1.2.3")
+
+found = {
+    "pyproject.toml": re.search(r'^version = "([^"]+)"', (root / "pyproject.toml").read_text(), re.M),
+    "cast_app/__init__.py": re.search(r'^__version__ = "([^"]+)"', (root / "cast_app/__init__.py").read_text(), re.M),
+}
+bad = False
+for name, m in found.items():
+    got = m.group(1) if m else None
+    if got != want:
+        print(f"error: {name} has version {got!r}, tag is {tag!r}")
+        bad = True
+if bad:
+    sys.exit(1)
+print(f"ok: version {want} matches {tag}")

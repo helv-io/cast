@@ -1,0 +1,224 @@
+# Publishes ghcr.io/<owner>/cast on every version tag (v*), linux/amd64 and linux/arm64.
+#
+# Image tags for a stable vX.Y.Z tag:
+#   vX.Y.Z  X.Y.Z  latest  <sha12>
+#
+# How it runs:
+#   version-gate  first: the version in pyproject.toml and cast_app/__init__.py must match the tag.
+#   test          pytest, in parallel with the build.
+#   build         one job per platform (native amd64 and native arm64 runners, no emulation) pushes its image
+#                 by digest only, with no tag, and keeps its layers in a registry cache.
+#   merge         after test AND build succeeded: puts the tags on one multi-arch manifest. Until this job runs
+#                 nothing is tagged, so a failing test never publishes.
+#
+# A manual run (workflow_dispatch) does the same but tags the result ci-test-<run id> only, never a version or
+# latest, so a change to this file can be proven without releasing.
+#
+#   github-release  after test, on a stable vX.Y.Z tag: creates the GitHub Release page with generated notes.
+#                   An existing page is left alone, so a re-run succeeds. It does not wait for the image.
+#   release-page    after github-release: fails if the GitHub Release page is not there.
+#
+# Uses the built-in GITHUB_TOKEN; no other secret is needed.
+# The first push creates the package; set its visibility under the repository's Packages settings.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A second run on the same ref replaces the first, except for tags: a release is never cancelled.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  CACHE: ghcr.io/${{ github.repository }}-buildcache
+  IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+  # A pre-release tag such as v1.0.0-rc1 does not move latest.
+  STABLE: ${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-') }}
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('ci-test-{0}', github.run_id) }}
+
+jobs:
+  # First, before anything is built or published: the files that repeat the version must match the tag.
+  # Same check as tools/release.
+  version-gate:
+    name: version matches the tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        run: python3 tools/release-version "$GITHUB_REF_NAME"
+
+  test:
+    name: test
+    needs: [version-gate]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+      - name: Run pytest
+        run: pytest -v
+
+  build:
+    name: build ${{ matrix.arch }}
+    needs: [version-gate]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: vars
+        run: echo "sha12=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      # Only for the labels: the same inputs as the merge job, so the labels match the tags.
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ env.VERSION }}
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ env.STABLE }}
+            type=raw,value=${{ steps.vars.outputs.sha12 }},enable=${{ env.IS_TAG }}
+
+      - id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ env.CACHE }}:${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ env.CACHE }}:${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true
+          provenance: false
+          sbom: false
+
+      - run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          # amd64.<hex> sorts before arm64.<hex>, so the manifest lists the platforms in a stable order
+          touch "$RUNNER_TEMP/digests/${{ matrix.arch }}.${digest#sha256:}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: tag image
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - id: vars
+        run: echo "sha12=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      # upload-artifact v7 writes these digests; download-artifact v8 reads them. Keep the pair together.
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ env.VERSION }}
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ env.STABLE }}
+            type=raw,value=${{ steps.vars.outputs.sha12 }},enable=${{ env.IS_TAG }}
+
+      - name: Tag one multi-arch manifest from the per-arch images
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(for f in *; do printf '${{ env.IMAGE }}@sha256:%s ' "${f#*.}"; done)
+      - run: docker buildx imagetools inspect ${{ env.IMAGE }}:${{ env.VERSION }}
+
+  # After the tests pass, create the GitHub Release for this tag. Stable vX.Y.Z only, never a manual run
+  # or a pre-release. It does not wait for the image. A tag that already has a release is left as it is.
+  github-release:
+    name: GitHub Release
+    needs: [test]
+    if: ${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Stable vX.Y.Z only
+        id: stable
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "Not a stable version tag: $GITHUB_REF_NAME"; fi
+      - name: Release already exists
+        id: existing
+        if: steps.stable.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "GitHub Release $GITHUB_REF_NAME already exists"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Create the GitHub Release
+        if: steps.stable.outputs.ok == 'true' && steps.existing.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+
+  # After the GitHub Release is created, prove its page exists.
+  release-page:
+    name: release page exists
+    needs: [github-release]
+    if: ${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check the GitHub Release page
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq '.html_url, .draft'

@@ -1,0 +1,27 @@
+#!/bin/bash
+# The one way to cut a release: bump every place that repeats the version, prove they agree, run the tests, and tag that commit.
+#   tools/release 1.0.7            commit "Version 1.0.7" and tag v1.0.7 (does not push)
+#   tools/release 1.0.7 --dry-run  show what would change, change nothing
+# Then push main and the tag: git push origin main && git push origin v1.0.7
+# Pushing the tag runs the Release workflow, which publishes ghcr.io/helv-io/cast and creates the GitHub Release.
+set -euo pipefail
+v=${1:?usage: tools/release X.Y.Z [--dry-run]}; dry=${2:-}
+[[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: version must look like 1.2.3 (no v, no suffix)"; exit 1; }
+cd "$(git rev-parse --show-toplevel)"
+if [ "$dry" != --dry-run ]; then
+  [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || { echo "error: release from main"; exit 1; }
+  git diff --quiet && git diff --cached --quiet || { echo "error: commit or stash your changes first"; exit 1; }
+  git fetch -q origin main
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "error: main is not the same as origin/main; pull or push first"; exit 1; }
+fi
+old=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' cast_app/__init__.py)
+[ -n "$old" ] || { echo "error: could not find __version__ in cast_app/__init__.py"; exit 1; }
+[ "$old" != "$v" ] || { echo "error: version is already $v"; exit 1; }
+sed -i "s/^__version__ = \"$old\"/__version__ = \"$v\"/" cast_app/__init__.py
+sed -i "s/^version = \"$old\"/version = \"$v\"/" pyproject.toml
+python3 tools/release-version "v$v" || { git checkout -- cast_app/__init__.py pyproject.toml; exit 1; }
+if [ "$dry" = --dry-run ]; then git diff --stat; git checkout -- cast_app/__init__.py pyproject.toml; echo "dry run: nothing changed"; exit 0; fi
+pytest -q
+git commit -q -am "Version $v"
+git tag -a "v$v" -m "v$v"
+echo "Committed and tagged v$v. Push it: git push origin main && git push origin v$v"
