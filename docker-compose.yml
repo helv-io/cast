@@ -9,3 +9,6 @@ services:
       - .env
     volumes:
       - ./data:/data
+    tmpfs:
+      # HLS buffer segments live in RAM instead of on disk.
+      - /tmp/cast-media:size=1g,mode=1777

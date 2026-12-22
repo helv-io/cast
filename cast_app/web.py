@@ -132,10 +132,11 @@ input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-of
   header .ver{padding:0 8px}
   header form button{padding:3px 10px}
   .tablewrap{overflow:visible}
-  .card.flush.tablewrap{border:0;background:none}
+  /* One outer frame per list: the card keeps its border, rows only divide from each other. */
   .table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
   .table,.table tbody{display:block;width:100%}
-  .table tbody tr{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0 0 8px;padding:10px 12px;border:1px solid var(--line);background:var(--panel)}
+  .table tbody tr{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0;padding:10px 12px;border:0;border-bottom:1px solid var(--line2);background:var(--panel)}
+  .table tbody tr:last-child{border-bottom:0}
   .table tbody tr:hover td{background:none}
   .table td{display:flex;align-items:center;gap:8px;flex:1 1 100%;min-width:0;height:auto;padding:0;border:0;white-space:normal;overflow-wrap:anywhere;text-align:left}
   .table td.name{flex:1 1 0;order:-2;font-size:16px;line-height:1.3;color:#eef0f2}
@@ -166,6 +167,7 @@ def _head(title: str) -> str:
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="format-detection" content="telephone=no">'
         f"<title>{_esc(title)}</title>"
         f'<link rel="icon" href="{FAVICON_HREF}" type="image/svg+xml">'
         f"<style>{CSS}</style></head>"

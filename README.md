@@ -203,11 +203,13 @@ Language codes are case-insensitive and match regional variants, so `en` matches
 
 ### Live Buffer
 
-Live HLS streams are relayed through a local ring on disk. Cast holds back a reserve of newer segments and publishes the playlist to the TV on a steady segment cadence, so short upstream stalls or bursty segment arrivals do not make the TV skip ahead.
+Live HLS streams are relayed through a local ring buffer. Cast holds back a reserve of newer segments and publishes the playlist to the TV on a steady segment cadence, so short upstream stalls or bursty segment arrivals do not make the TV skip ahead.
 
-`CAST_LIVE_BUFFER_SECONDS` sets that reserve in seconds and defaults to `8`. With 2 second segments, `8` holds back 4 segments, and playback starts after the reserve plus 3 more segments are written. `0` disables the holdback and always publishes the newest segment. The disk ring keeps at least the reserve plus 20 segments, so held-back segments are not deleted early.
+`CAST_LIVE_BUFFER_SECONDS` sets that reserve in seconds and defaults to `8`. With 2 second segments, `8` holds back 4 segments, and playback starts after the reserve plus 3 more segments are written. `0` disables the holdback and always publishes the newest segment. The ring keeps at least the reserve plus 20 segments, so held-back segments are not deleted early.
 
 The **Live buffer** slider in the dashboard saves the same setting for every client, including iOS Shortcut casts.
+
+The ring lives under `/tmp/cast-media` (`CAST_MEDIA_DIR`). `docker-compose.yml` mounts a 1 GB `tmpfs` there, so HLS buffer segments are kept in RAM and never written to disk, which avoids disk scratch and wear from the constant segment writes.
 
 ---
 
