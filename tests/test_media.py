@@ -87,7 +87,7 @@ def test_resolve_media_file_fmp4_headers(tmp_path):
     d.mkdir()
     (d / "init.mp4").write_bytes(b"ftyp")
     (d / "seg0.m4s").write_bytes(b"moof")
-    (d / "index.m3u8").write_text("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\nseg0.m4s\nseg1.m4s\n")
+    (d / "index.m3u8").write_text("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.0,\nseg0.m4s\n#EXTINF:2.0,\nseg1.m4s\n")
 
     assert _playlist_segments(str(d / "index.m3u8")) == 2
     mm = MediaManager(Settings(media_dir=str(tmp_path)))

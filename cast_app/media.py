@@ -237,12 +237,48 @@ def _hdr_args(headers: dict[str, Any]) -> list[str]:
     return args
 
 
-def _playlist_segments(playlist_path: str) -> int:
+MIN_SEGMENT_SECONDS = 0.5
+MIN_SEGMENT_BYTES = 1024
+
+
+def _playlist_entries(playlist_path: str) -> list[tuple[str, float]]:
+    """Return (segment name, EXTINF duration) for each media segment listed in the playlist."""
+    entries: list[tuple[str, float]] = []
+    pending: float | None = None
     try:
         with open(playlist_path, "r", encoding="utf-8", errors="ignore") as fh:
-            return sum(1 for line in fh if line.strip().endswith((".m4s", ".ts")))
+            lines = [ln.strip() for ln in fh]
     except OSError:
-        return 0
+        return entries
+    for line in lines:
+        if line.startswith("#EXTINF:"):
+            try:
+                pending = float(line[len("#EXTINF:"):].split(",", 1)[0])
+            except ValueError:
+                pending = 0.0
+        elif line and not line.startswith("#") and line.endswith((".m4s", ".ts")):
+            entries.append((line, pending if pending is not None else 0.0))
+            pending = None
+    return entries
+
+
+def _playlist_segments(playlist_path: str) -> int:
+    """Count real, non-empty segments (duration > MIN_SEGMENT_SECONDS)."""
+    return sum(1 for _, dur in _playlist_entries(playlist_path) if dur > MIN_SEGMENT_SECONDS)
+
+
+def _real_segments_on_disk(out_dir: str, playlist_path: str) -> int:
+    """Count listed real segments that exist on disk and are larger than a bare header."""
+    count = 0
+    for name, dur in _playlist_entries(playlist_path):
+        if dur <= MIN_SEGMENT_SECONDS:
+            continue
+        try:
+            if os.path.getsize(os.path.join(out_dir, os.path.basename(name))) >= MIN_SEGMENT_BYTES:
+                count += 1
+        except OSError:
+            pass
+    return count
 
 
 def _playlist_ended(playlist_path: str) -> bool:
@@ -355,6 +391,8 @@ class MediaManager:
             *_hdr_args(pick.get("headers") or {}),
             "-i", pick["url"],
             "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+            # MPEG-TS HLS carries AAC as ADTS; fMP4 needs ASC. No-op for ASC input.
+            "-bsf:a", "aac_adtstoasc",
             "-f", "hls",
             "-hls_segment_type", "fmp4",
             "-hls_fmp4_init_filename", "init.mp4",
@@ -380,21 +418,38 @@ class MediaManager:
         init_file = os.path.join(out_dir, "init.mp4")
         started = time.time()
         deadline = started + self.settings.live_prefill_timeout
-        segments = 0
-        while time.time() < deadline:
-            segments = _playlist_segments(playlist)
+        want = max(1, self.settings.live_prefill_segments)
+
+        def _ready(min_segments: int) -> bool:
             has_init = os.path.isfile(init_file) and os.path.getsize(init_file) > 0
-            if has_init and segments >= self.settings.live_prefill_segments:
+            return has_init and _real_segments_on_disk(out_dir, playlist) >= min_segments
+
+        finished_short = False
+        while time.time() < deadline:
+            if _ready(want):
                 break
-            if proc.poll() is not None:
-                if segments >= 1 and _playlist_ended(playlist):
+            rc = proc.poll()
+            if rc is not None:
+                time.sleep(0.2)  # let the playlist flush before judging content
+                if rc == 0 and _playlist_ended(playlist) and _ready(1):
+                    finished_short = True  # short stream that ended cleanly
                     break
                 self._stop_job(job)
-                raise CastError(502, "buffer_failed", "The local live buffer stopped before it filled.")
+                raise CastError(
+                    502,
+                    "buffer_failed",
+                    f"The local live buffer stopped before it filled (ffmpeg exit {rc}).",
+                )
             time.sleep(0.25)
 
-        segments = _playlist_segments(playlist)
-        if segments < 1 or not (os.path.isfile(init_file) and os.path.getsize(init_file) > 0):
+        rc = proc.poll()
+        segments = _real_segments_on_disk(out_dir, playlist)
+        if rc not in (None, 0) or not _ready(1):
+            self._stop_job(job)
+            if rc is not None and rc != 0:
+                raise CastError(502, "buffer_failed", f"The local live buffer did not produce playable segments (ffmpeg exit {rc}).")
+            raise CastError(504, "buffer_timeout", "Timed out filling the local live buffer.")
+        if segments < want and not finished_short:
             self._stop_job(job)
             raise CastError(504, "buffer_timeout", "Timed out filling the local live buffer.")
 
@@ -420,6 +475,8 @@ class MediaManager:
             *_hdr_args(remux["video_headers"]), "-i", remux["video"],
             *_hdr_args(remux["audio_headers"]), "-i", remux["audio"],
             "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+            # No-op when audio is already ASC (MP4/M4A); converts ADTS if present.
+            "-bsf:a", "aac_adtstoasc",
             "-f", "hls", "-hls_time", "4", "-hls_segment_type", "fmp4",
             "-hls_playlist_type", "event", "-hls_flags", "independent_segments",
             "-hls_fmp4_init_filename", "init.mp4",
