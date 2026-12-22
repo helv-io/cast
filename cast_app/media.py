@@ -25,7 +25,7 @@ MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 MEDIA_NAME_RE = re.compile(r"^(index\.m3u8|init\.mp4|seg\d+\.m4s|seg\d+\.ts)$")
 
 _BLOCKED_SUFFIXES = (".local", ".internal", ".lan", ".home.arpa")
-_QUALITY_MAX_HEIGHT = {"best": None, "4k": None, "1080p": 1080, "720p": 720}
+_QUALITY_MAX_HEIGHT = {"best": None, "4k": None, "2160p": 2160, "1080p": 1080, "720p": 720, "480p": 480}
 
 
 def extract_url(value: Any) -> str:
@@ -330,6 +330,7 @@ def _hdr_args(headers: dict[str, Any]) -> list[str]:
 
 
 MIN_SEGMENT_SECONDS = 0.5
+RETIRED_MEDIA_GRACE_SECONDS = 90.0
 MIN_SEGMENT_BYTES = 1024
 
 
@@ -528,12 +529,15 @@ class MediaManager:
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
         self._live_mids: dict[str, dict[str, Any]] = {}
+        self._retired: dict[str, float] = {}
+        self._segment_fetches: dict[str, int] = {}
 
     def target_lock(self, target_id: str) -> threading.Lock:
         with self._guard:
             return self._locks.setdefault(target_id, threading.Lock())
 
     def cleanup_media(self) -> None:
+        self._purge_retired()
         now = time.time()
         try:
             for name in os.listdir(self.settings.media_dir):
@@ -546,7 +550,7 @@ class MediaManager:
         except FileNotFoundError:
             pass
 
-    def _stop_job(self, job: dict[str, Any] | None) -> None:
+    def _stop_job(self, job: dict[str, Any] | None, retire: bool = False) -> None:
         if not job:
             return
         mid = job.get("mid")
@@ -560,16 +564,46 @@ class MediaManager:
             except subprocess.TimeoutExpired:
                 proc.kill()
         if mid:
+            if retire:
+                # Keep the finished playlist and segments briefly so a receiver that is
+                # still playing the previous URL does not get 404s while the replacement
+                # stream is being prepared.
+                with self._guard:
+                    self._retired[mid] = time.time() + RETIRED_MEDIA_GRACE_SECONDS
+                return
             with self._guard:
                 self._live_mids.pop(mid, None)
+                self._retired.pop(mid, None)
             shutil.rmtree(os.path.join(self.settings.media_dir, mid), ignore_errors=True)
 
-    def stop_target_job(self, target_id: str) -> bool:
+    def _purge_retired(self) -> None:
+        now = time.time()
+        expired: list[str] = []
+        with self._guard:
+            for mid, until in list(self._retired.items()):
+                if now >= until:
+                    expired.append(mid)
+                    self._retired.pop(mid, None)
+                    self._live_mids.pop(mid, None)
+        for mid in expired:
+            shutil.rmtree(os.path.join(self.settings.media_dir, mid), ignore_errors=True)
+
+    def stop_target_job(self, target_id: str, retire: bool = False) -> bool:
         job = self._jobs.pop(target_id, None)
         if not job:
             return False
-        self._stop_job(job)
+        self._stop_job(job, retire=retire)
         return True
+
+    def note_segment_fetch(self, mid: str, name: str) -> None:
+        if not (name.endswith(".m4s") or name.endswith(".ts") or name == "init.mp4"):
+            return
+        with self._guard:
+            self._segment_fetches[mid] = self._segment_fetches.get(mid, 0) + 1
+
+    def segment_fetches(self, mid: str) -> int:
+        with self._guard:
+            return int(self._segment_fetches.get(mid, 0))
 
     def register_job(self, target_id: str, job: dict[str, Any]) -> None:
         self._jobs[target_id] = job

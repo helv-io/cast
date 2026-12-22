@@ -278,6 +278,32 @@ class HomeAssistantBackend(TargetBackend):
             log.warning("Failed to query HA label '%s': %s", label, exc)
         return set()
 
+    def _device_models(self, entity_ids: list[str]) -> dict[str, str]:
+        """Return {entity_id: hardware model} using one HA template call."""
+        ids = [eid for eid in entity_ids if eid.startswith("media_player.") and "'" not in eid]
+        if not ids:
+            return {}
+        template = (
+            "{% set ns = namespace(out={}) %}{% for e in " + json.dumps(ids) + " %}"
+            "{% set ns.out = dict(ns.out, **{e: device_attr(e, 'model') or ''}) %}{% endfor %}"
+            "{{ ns.out | tojson }}"
+        )
+        try:
+            resp = self._request("POST", "/api/template", {"template": template})
+            parsed = json.loads(resp.text.strip())
+            if isinstance(parsed, dict):
+                return {str(k): str(v or "") for k, v in parsed.items()}
+        except (CastError, json.JSONDecodeError) as exc:
+            log.warning("Failed to query HA device models: %s", exc)
+        return {}
+
+    def target_state(self, entity_id: str) -> str:
+        try:
+            resp = self._request("GET", f"/api/states/{entity_id}")
+            return str(resp.json().get("state") or "unknown")
+        except CastError:
+            return "unknown"
+
     def list_targets(self, refresh: bool = False) -> list[Target]:
         resp = self._request("GET", "/api/states")
         states = resp.json()
@@ -329,6 +355,9 @@ class HomeAssistantBackend(TargetBackend):
                     },
                 )
             )
+        models = self._device_models([t.id for t in targets])
+        for t in targets:
+            t.model = models.get(t.id, "")
         targets.sort(key=lambda t: (t.name.lower(), t.id.lower()))
         return targets
 

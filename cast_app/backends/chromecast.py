@@ -120,6 +120,7 @@ class ChromecastBackend(TargetBackend):
                                 name=name,
                                 state="idle",
                                 backend=self.name,
+                                model=str(getattr(info, "model_name", "") or ""),
                                 extra={"host": str(host), "port": port, "source": "mdns"},
                             )
                         )

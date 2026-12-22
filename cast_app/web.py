@@ -45,6 +45,10 @@ header .here{padding:9px 14px;color:var(--fg);border-right:1px solid var(--line)
 header .right{margin-left:auto;display:flex;align-items:stretch}
 header .brand,header .here,header .ver,header button{white-space:nowrap}
 header .ver{align-self:center;padding:0 10px;font-size:12px;font-family:var(--mono);color:var(--dim)}
+a.ver{text-decoration:none}
+a.ver:hover{text-decoration:underline}
+header .ver.ver-update,a.ver.ver-update{color:var(--warn)}
+select.maxres{max-width:150px;font-size:12px;padding:4px 6px}
 header form{display:flex;margin:0}
 header form button{border:0;border-left:1px solid var(--line);height:100%;background:none}
 
@@ -204,6 +208,46 @@ def _state_pill(state: str) -> str:
     return f'<span class="pill {cls}">{_esc(state)}</span>'
 
 
+def _semver_tuple(value: str) -> tuple[int, ...]:
+    parts = []
+    for bit in (value or "").strip().lstrip("vV").split("."):
+        num = ""
+        for ch in bit:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        parts.append(int(num or 0))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def _semver_newer(remote: str, local: str) -> bool:
+    return _semver_tuple(remote) > _semver_tuple(local)
+
+
+def _resolution_select(target_id: str, chosen: str, learned: str) -> str:
+    auto_label = f"Auto ({learned})" if learned else "Auto (Max)"
+    options = [
+        ("auto", auto_label),
+        ("2160p", "4K (2160p)"),
+        ("1080p", "1080p"),
+        ("720p", "720p"),
+        ("480p", "480p"),
+    ]
+    opts = []
+    for value, label in options:
+        sel = " selected" if value == (chosen or "auto") else ""
+        opts.append(f'<option value="{value}"{sel}>{_esc(label)}</option>')
+    return (
+        f'<select class="maxres" data-res="{_esc(target_id)}" aria-label="Max resolution" '
+        f'onclick="event.stopPropagation()" onmousedown="event.stopPropagation()">'
+        + "".join(opts)
+        + "</select>"
+    )
+
+
 def render_dashboard_page(
     *,
     version: str,
@@ -216,7 +260,18 @@ def render_dashboard_page(
     active_jobs: list[dict[str, Any]],
     notice: str = "",
     live_buffer_seconds: int = 8,
+    target_max_resolution: dict[str, str] | None = None,
+    learned_max_resolution: dict[str, str] | None = None,
+    latest_version: str = "",
 ) -> str:
+    chosen_res = target_max_resolution or {}
+    learned_res = learned_max_resolution or {}
+    ver_cls = ""
+    ver_title = ""
+    if latest_version and _semver_newer(latest_version, version):
+        ver_cls = " ver-update"
+        ver_title = f' title="Update available: v{_esc(latest_version)}"'
+
     notice_map = {
         "ha_connected": ("Connected to Home Assistant via OAuth2.", "ok"),
         "ha_disconnected": ("Signed out of Home Assistant OAuth.", "ok"),
@@ -236,9 +291,19 @@ def render_dashboard_page(
     }.get(auth_mode, '<span class="pill">unknown</span>')
 
     disconnect_btn = (
-        '<form method="post" action="/auth/logout"><button type="submit">Disconnect OAuth</button></form>'
+        '<form method="post" action="/auth/logout"><button type="submit">Disconnect</button></form>'
         if auth_mode == "oauth"
         else ""
+    )
+    signin_btn = (
+        ""
+        if auth_mode == "oauth"
+        else '<button type="submit" class="accent">Sign in with Home Assistant</button>'
+    )
+    url_field = (
+        f'<input name="ha_url" type="url" value="{_esc(ha_url)}" readonly>'
+        if auth_mode == "oauth"
+        else f'<input name="ha_url" type="url" placeholder="http://homeassistant.local:8123" value="{_esc(ha_url)}" required>'
     )
 
     if targets_error:
@@ -253,12 +318,13 @@ def render_dashboard_page(
                 f'<td class="name">{_esc(t["name"])}</td>'
                 f'<td class="id">{_esc(t["id"])}</td>'
                 f'<td class="state">{_state_pill(str(t.get("state") or "unknown"))}</td>'
+                f'<td class="res-cell">{_resolution_select(t["id"], chosen_res.get(t["id"], "auto"), learned_res.get(t["id"], ""))}</td>'
                 f'<td class="actions-cell"><button type="button" class="small" data-stop="{_esc(t["id"])}">Stop</button></td>'
                 "</tr>"
             )
         targets_html = (
             '<div class="tablewrap"><table class="table"><thead><tr>'
-            '<th>Name</th><th>ID</th><th>State</th><th class="actions-th"></th>'
+            '<th>Name</th><th>ID</th><th>State</th><th>Max resolution</th><th class="actions-th"></th>'
             f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
         )
 
@@ -296,7 +362,7 @@ def render_dashboard_page(
   <span class="brand">{LOGO_SVG}cast</span>
   <span class="here">dashboard</span>
   <div class="right">
-    <span class="ver">v{_esc(version)}</span>
+    <a class="ver{ver_cls}" href="https://github.com/helv-io/cast" target="_blank" rel="noopener"{ver_title}>v{_esc(version)}</a>
     <form method="post" action="/admin/logout"><button type="submit">logout</button></form>
   </div>
 </header>
@@ -310,8 +376,8 @@ def render_dashboard_page(
       {auth_badge}
     </div>
     <form method="get" action="/auth/login" class="row">
-      <input name="ha_url" type="url" placeholder="http://homeassistant.local:8123" value="{_esc(ha_url)}" required>
-      <button type="submit" class="accent">Sign in with Home Assistant</button>
+      {url_field}
+      {signin_btn}
       {disconnect_btn}
     </form>
     <p class="muted small">Target label <code>{_esc(label)}</code> &middot; Chromecast fallback: mDNS {mdns}, static {static_n}</p>
@@ -345,6 +411,19 @@ def render_dashboard_page(
 </main>
 
 <script>
+document.querySelectorAll('select[data-res]').forEach((sel) => {{
+  sel.addEventListener('click', (e) => e.stopPropagation());
+  sel.addEventListener('change', async (e) => {{
+    e.stopPropagation();
+    const payload = {{ target_max_resolution: {{}} }};
+    payload.target_max_resolution[sel.dataset.res] = sel.value;
+    await fetch('/settings', {{
+      method: 'PATCH',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify(payload)
+    }});
+  }});
+}});
 document.querySelectorAll('[data-stop]').forEach((btn) => {{
   btn.addEventListener('click', async () => {{
     const res = await fetch('/stop', {{
@@ -357,7 +436,7 @@ document.querySelectorAll('[data-stop]').forEach((btn) => {{
 }});
 document.querySelectorAll('tr[data-pick]').forEach((row) => {{
   row.addEventListener('click', (e) => {{
-    if (e.target.closest('button')) return;
+    if (e.target.closest('button, select')) return;
     const sel = document.getElementById('cast-target');
     sel.value = row.dataset.pick;
     document.getElementById('cast-url').focus({{ preventScroll: true }});

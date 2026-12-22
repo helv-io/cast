@@ -22,6 +22,7 @@ class Target:
     name: str
     state: str = "idle"
     backend: str = ""
+    model: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -30,6 +31,7 @@ class Target:
             "name": self.name,
             "state": self.state,
             "backend": self.backend,
+            "model": self.model,
         }
 
 

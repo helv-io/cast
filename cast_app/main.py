@@ -23,6 +23,7 @@ from .backends import ChromecastBackend, HomeAssistantBackend, Target, TargetBac
 from .config import Settings, load_settings
 from .errors import CastError
 from .media import MediaManager, extract_url, format_resolution, pick_stream, ytdlp_info
+from .versioncheck import latest_remote_version
 from .web import render_dashboard_page, render_login_page
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -38,6 +39,11 @@ def _clamp_buffer_seconds(value: Any) -> float | None:
     if secs != secs or secs < 0 or secs > 30:
         return None
     return float(int(round(secs / 2.0)) * 2)
+
+
+RESOLUTION_CHOICES = ("auto", "2160p", "1080p", "720p", "480p")
+RESOLUTION_HEIGHT = {"2160p": 2160, "1080p": 1080, "720p": 720, "480p": 480}
+_TIER_ORDER = ["2160p", "1080p", "720p", "480p"]
 
 
 class RuntimeSettings:
@@ -80,6 +86,109 @@ class RuntimeSettings:
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
         return float(seconds)
+
+
+    def _map(self, key: str) -> dict[str, str]:
+        with self._lock:
+            data = _read_settings_file(self.path)
+        raw = data.get(key)
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): str(v) for k, v in raw.items() if isinstance(v, str)}
+
+    def target_max_resolution(self) -> dict[str, str]:
+        return {k: v for k, v in self._map("target_max_resolution").items() if v in RESOLUTION_CHOICES}
+
+    def learned_max_resolution(self) -> dict[str, str]:
+        return {k: v for k, v in self._map("learned_max_resolution").items() if v in RESOLUTION_HEIGHT}
+
+    def set_target_max_resolution(self, updates: dict[str, str]) -> None:
+        with self._lock:
+            data = _read_settings_file(self.path)
+            chosen = data.get("target_max_resolution") if isinstance(data.get("target_max_resolution"), dict) else {}
+            learned = data.get("learned_max_resolution") if isinstance(data.get("learned_max_resolution"), dict) else {}
+            for tid, value in updates.items():
+                if value == "auto":
+                    chosen.pop(tid, None)
+                    learned.pop(tid, None)  # reset to auto: learn fresh
+                else:
+                    chosen[tid] = value
+            data["target_max_resolution"] = chosen
+            data["learned_max_resolution"] = learned
+            _write_settings_file(self.path, data)
+
+    def set_learned_max_resolution(self, target_id: str, tier: str) -> None:
+        with self._lock:
+            data = _read_settings_file(self.path)
+            learned = data.get("learned_max_resolution") if isinstance(data.get("learned_max_resolution"), dict) else {}
+            learned[target_id] = tier
+            data["learned_max_resolution"] = learned
+            _write_settings_file(self.path, data)
+
+def _read_settings_file(path: str) -> dict[str, Any]:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_settings_file(path: str, data: dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, sort_keys=True)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+
+
+def _height_tier(height: int) -> str:
+    if height >= 2160:
+        return "2160p"
+    if height >= 1080:
+        return "1080p"
+    if height >= 720:
+        return "720p"
+    return "480p"
+
+
+def _model_initial_cap(model: str) -> str | None:
+    m = (model or "").lower()
+    if not m:
+        return None
+    if any(k in m for k in ("nest hub", "home hub", "smart display")):
+        return "1080p"
+    if "chromecast" in m and not any(k in m for k in ("ultra", "google tv", "4k")):
+        return "1080p"
+    return None
+
+
+def _lower_tier(tier: str) -> str | None:
+    order = ["2160p", "1080p", "720p"]
+    if tier not in order:
+        return None
+    i = order.index(tier)
+    if i + 1 >= len(order):
+        return None
+    return order[i + 1]
+
+
+_PLAY_GEN: dict[str, int] = {}
+_PLAY_GEN_LOCK = threading.Lock()
+
+
+def _bump_play_gen(target_id: str) -> int:
+    with _PLAY_GEN_LOCK:
+        _PLAY_GEN[target_id] = _PLAY_GEN.get(target_id, 0) + 1
+        return _PLAY_GEN[target_id]
+
+
+def _play_gen(target_id: str) -> int:
+    with _PLAY_GEN_LOCK:
+        return _PLAY_GEN.get(target_id, 0)
 
 
 SESSION_COOKIE = "cast_session"
@@ -240,6 +349,113 @@ def create_app(
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(pool, _list_targets_payload, refresh)
 
+
+    def _target_state_now(backend: TargetBackend, target_id: str) -> str:
+        getter = getattr(backend, "target_state", None)
+        if callable(getter):
+            try:
+                return str(getter(target_id) or "unknown")
+            except Exception:
+                return "unknown"
+        try:
+            for t in backend.list_targets():
+                if t.id == target_id:
+                    return t.state
+        except Exception:
+            return "unknown"
+        return "unknown"
+
+    def _fallback_monitor(
+        *,
+        target_id: str,
+        target_name: str,
+        mid: str,
+        gen: int,
+        height: int,
+        info: dict[str, Any],
+        audio_lang: str,
+        live_buffer_seconds: float,
+        backend: TargetBackend,
+    ) -> None:
+        tier = _height_tier(height)
+        deadline = time.time() + 9.0
+        saw_playing = False
+        failed = False
+        while time.time() < deadline:
+            if _play_gen(target_id) != gen:
+                return
+            state = _target_state_now(backend, target_id)
+            if state in ("playing", "buffering", "paused"):
+                saw_playing = True
+            elif state in ("idle", "off", "unknown", "standby") and not saw_playing:
+                fetches = media.segment_fetches(mid) if mid else 0
+                if fetches == 0 or state != "unknown":
+                    # Give the receiver a moment; only fail if it stays away from playback.
+                    if time.time() > deadline - 6.5:
+                        failed = True
+                        break
+            time.sleep(0.7)
+        if _play_gen(target_id) != gen:
+            return
+        if not failed:
+            state = _target_state_now(backend, target_id)
+            fetches = media.segment_fetches(mid) if mid else 1
+            if not saw_playing and state in ("idle", "off", "unknown", "standby"):
+                failed = True
+            elif mid and fetches == 0 and state in ("idle", "off", "unknown", "standby"):
+                failed = True
+        if not failed:
+            return
+        nxt = _lower_tier(tier)
+        if not nxt:
+            return
+        log.info("auto resolution fallback target=%s from=%s to=%s", target_id, tier, nxt)
+        try:
+            pick = pick_stream(info, quality=nxt, audio_lang=audio_lang)
+        except Exception as exc:
+            log.warning("fallback pick failed: %s", exc)
+            return
+        if int(pick.get("height") or 0) >= height:
+            nxt2 = _lower_tier(nxt)
+            if not nxt2:
+                return
+            nxt = nxt2
+            pick = pick_stream(info, quality=nxt, audio_lang=audio_lang)
+        target = Target(id=target_id, name=target_name, state="idle", backend=backend.name)
+        try:
+            with media.target_lock(target_id):
+                if _play_gen(target_id) != gen:
+                    return
+                media.stop_target_job(target_id, retire=True)
+                stream_url = pick.get("url")
+                job = None
+                if pick.get("live_buffer"):
+                    stream_url, binfo = media.start_live_buffer(
+                        target_id, target_name, pick, live_buffer_seconds=live_buffer_seconds
+                    )
+                    job = binfo.pop("job")
+                elif pick.get("remux"):
+                    stream_url, job = media.start_remux(target_id, target_name, pick)
+                backend.play(
+                    target=target,
+                    media_url=stream_url,
+                    content_type=pick["content_type"],
+                    title=pick.get("title") or "",
+                    stream_type=pick["stream_type"],
+                )
+                if job:
+                    media.register_job(target_id, job)
+        except Exception as exc:
+            log.warning("fallback replay failed: %s", exc)
+            return
+        time.sleep(6)
+        if _play_gen(target_id) != gen:
+            return
+        state = _target_state_now(backend, target_id)
+        if state in ("playing", "buffering", "paused"):
+            runtime.set_learned_max_resolution(target_id, _height_tier(int(pick.get("height") or 0)) if int(pick.get("height") or 0) else nxt)
+            log.info("learned max resolution target=%s tier=%s", target_id, nxt)
+
     # ---------------------------------------------------------------- Play & Stop
 
     @app.post("/play")
@@ -266,14 +482,33 @@ def create_app(
         loop = asyncio.get_running_loop()
         backend = active_backend()
 
-        def _resolve() -> tuple[Target, dict[str, Any]]:
+        auto_mode = False
+        cached_info: dict[str, Any] = {}
+
+        def _resolve() -> tuple[Target, dict[str, Any], bool]:
             targets = backend.list_targets()
             target = match_target(targets, target_query, cfg.default_target)
+            if target.state == "unavailable":
+                raise CastError(503, "target_unavailable", f"Target '{target.name}' is unavailable in Home Assistant.")
             info = ytdlp_info(url, timeout=cfg.ytdlp_timeout)
-            pick = pick_stream(info, quality=quality, audio_lang=audio_lang)
-            return target, pick
+            cached_info["info"] = info
+            effective = quality
+            is_auto = False
+            setting = runtime.target_max_resolution().get(target.id, "auto")
+            if quality in ("best", "auto", "") and setting != "auto":
+                effective = setting
+            elif quality in ("best", "auto", ""):
+                is_auto = True
+                learned = runtime.learned_max_resolution().get(target.id)
+                if learned:
+                    effective = learned
+                else:
+                    guess = _model_initial_cap(target.model)
+                    effective = guess or "best"
+            pick = pick_stream(info, quality=effective, audio_lang=audio_lang)
+            return target, pick, is_auto
 
-        target, pick = await loop.run_in_executor(pool, _resolve)
+        target, pick, auto_mode = await loop.run_in_executor(pool, _resolve)
 
         base: dict[str, Any] = {
             "target": target.id,
@@ -295,7 +530,7 @@ def create_app(
 
         def _start() -> dict[str, Any]:
             with media.target_lock(target.id):
-                media.stop_target_job(target.id)
+                media.stop_target_job(target.id, retire=True)
                 stream_url = pick["url"]
                 extra: dict[str, Any] = {"delivery": "direct"}
                 job: dict[str, Any] | None = None
@@ -333,6 +568,33 @@ def create_app(
             base["resolution"],
             base.get("delivery"),
         )
+        if (
+            auto_mode
+            and int(pick.get("height") or 0) > 720
+            and base.get("delivery") in ("local_live_buffer", "remux")
+        ):
+            mid = ""
+            for j in media.active_jobs_summary():
+                if j.get("target_id") == target.id:
+                    mid = str(j.get("mid") or "")
+            gen = _bump_play_gen(target.id)
+            threading.Thread(
+                target=_fallback_monitor,
+                kwargs={
+                    "target_id": target.id,
+                    "target_name": target.name,
+                    "mid": mid,
+                    "gen": gen,
+                    "height": int(pick.get("height") or 0),
+                    "info": cached_info.get("info") or {},
+                    "audio_lang": audio_lang,
+                    "live_buffer_seconds": live_buffer_seconds,
+                    "backend": backend,
+                },
+                daemon=True,
+            ).start()
+        else:
+            _bump_play_gen(target.id)
         return {"ok": True, **base}
 
     @app.post("/stop")
@@ -351,6 +613,7 @@ def create_app(
         def _stop_all() -> Target:
             targets = backend.list_targets()
             target = match_target(targets, target_query, cfg.default_target)
+            _bump_play_gen(target.id)
             with media.target_lock(target.id):
                 had_job = media.stop_target_job(target.id)
                 try:
@@ -373,6 +636,8 @@ def create_app(
             "live_buffer_seconds": int(secs),
             "reserve_segments": plan["reserve"],
             "prefill_segments": plan["prefill"],
+            "target_max_resolution": runtime.target_max_resolution(),
+            "learned_max_resolution": runtime.learned_max_resolution(),
         }
 
     @app.get("/settings")
@@ -393,12 +658,24 @@ def create_app(
         if not authorized(request, authorization, x_cast_token):
             return _err(401, "unauthorized", "Missing or invalid token.")
         data = await read_json(request)
-        if "live_buffer_seconds" not in data:
-            return _err(400, "invalid_settings", "Provide live_buffer_seconds.")
-        secs = _clamp_buffer_seconds(data.get("live_buffer_seconds"))
-        if secs is None:
-            return _err(400, "invalid_live_buffer_seconds", "live_buffer_seconds must be between 0 and 30.")
-        runtime.set_live_buffer_seconds(secs)
+        if "target_max_resolution" in data:
+            updates = data.get("target_max_resolution")
+            if not isinstance(updates, dict):
+                return _err(400, "invalid_target_max_resolution", "target_max_resolution must be an object of target id to resolution.")
+            clean: dict[str, str] = {}
+            for tid, value in updates.items():
+                val = str(value or "").strip().lower()
+                if val not in RESOLUTION_CHOICES:
+                    return _err(400, "invalid_target_max_resolution", "Resolution must be auto, 2160p, 1080p, 720p, or 480p.")
+                clean[str(tid)] = val
+            runtime.set_target_max_resolution(clean)
+        if "live_buffer_seconds" in data:
+            secs = _clamp_buffer_seconds(data.get("live_buffer_seconds"))
+            if secs is None:
+                return _err(400, "invalid_live_buffer_seconds", "live_buffer_seconds must be between 0 and 30.")
+            runtime.set_live_buffer_seconds(secs)
+        elif "target_max_resolution" not in data:
+            return _err(400, "invalid_settings", "Provide live_buffer_seconds or target_max_resolution.")
         return _settings_payload()
 
     @app.post("/settings")
@@ -421,6 +698,9 @@ def create_app(
 
     @app.get("/media/{mid}/{name}")
     def serve_media(mid: str, name: str) -> Any:
+        media.cleanup_media()
+        if name != "index.m3u8":
+            media.note_segment_fetch(mid, name)
         if name == "index.m3u8":
             paced = media.paced_playlist(mid)
             if paced is not None:
@@ -469,6 +749,9 @@ def create_app(
                 active_jobs=media.active_jobs_summary(),
                 live_buffer_seconds=int(runtime.live_buffer_seconds()),
                 notice=notice,
+                target_max_resolution=runtime.target_max_resolution(),
+                learned_max_resolution=runtime.learned_max_resolution(),
+                latest_version=latest_remote_version(),
             )
         )
 
