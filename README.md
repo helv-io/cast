@@ -117,22 +117,33 @@ When `CAST_BACKEND=auto` (default) and Home Assistant is not configured, or when
 
 ---
 
-## iPhone Share Sheet Shortcut (Dynamic Targets)
+## iPhone Shortcut: Cast to TV
 
-<p align="center"><img src="docs/images/ios-shortcut-preview.png" alt="Dynamic iOS Shortcut: four actions and the live TV picker"></p>
+**Cast to TV** is a signed, ready-to-use Apple Shortcut. It asks for your Cast server URL and API token once, when you import it, and then lets you cast from the Share Sheet or your clipboard.
 
-Download the full 4-page dark-mode step-by-step guide with screenshots: **[iOS Shortcut Guide (PDF)](docs/ios-shortcut-guide.pdf)**.
+### 1. Get your API token
 
-Or skip the manual setup: **[Download signed Cast-to-TV.shortcut](docs/Cast-to-TV.shortcut)**. Open it on your iPhone and it asks once, on import, for your Cast server URL and API token (`CAST_TOKEN`). It works from the Share Sheet, and when tapped directly it uses the link on your clipboard. It pulls the first URL out of shared text, lists your live TV names, and sends the chosen one to `POST /play`.
+Your API token is the `CAST_TOKEN` value you set in `.env` (or in your Docker Compose environment). If you have not set one yet, generate a long random token, for example with:
 
-The Shortcut uses **4 actions** and never hardcodes TV names:
+```bash
+openssl rand -hex 24
+```
 
-1. **Get Contents of URL** — `GET https://cast.example.com/tvs` with Header `Authorization: Bearer <CAST_TOKEN>`
-2. **Get Dictionary Value** — Key `names` from `Contents of URL`
-3. **Choose from List** — from `Dictionary Value` (Prompt: `Which TV?`)
-4. **Get Contents of URL** — `POST https://cast.example.com/play` with Headers `Authorization: Bearer <CAST_TOKEN>` and `Content-Type: application/json`, JSON body:
-   - `url` → `Shortcut Input`
-   - `target` → `Chosen Item`
+Put it in `.env` as `CAST_TOKEN=...` and restart the container. The same token signs you in to the web dashboard and authorizes API calls.
+
+### 2. Import and set up Cast to TV
+
+1. Download [**Cast to TV.shortcut**](docs/Cast%20to%20TV.shortcut) and open it on your iPhone, iPad, or Mac.
+2. Tap **Set Up Shortcut**.
+3. Enter your Cast server URL with no trailing slash (for example `https://cast.example.com`), then tap next.
+4. Enter your `CAST_TOKEN`, then tap **Add Shortcut**.
+
+### 3. Use it
+
+- **From the Share Sheet:** share any video or live stream link from X, YouTube, Safari, or another app, then tap **Cast to TV**.
+- **Directly:** tap **Cast to TV** in the Shortcuts app to cast whatever URL is on your clipboard.
+
+Either way, the shortcut loads your current TV list from the server, asks **Cast to which TV?**, and starts playback on the TV you pick.
 
 ---
 
