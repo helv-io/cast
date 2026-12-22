@@ -6,6 +6,8 @@ Releases are cut with `tools/release X.Y.Z`, which bumps the version, commits `V
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-21
+
 ### Added
 
 - Automatic per-display live buffer: cast watches each display's player state during live playback and, when it keeps switching between playing and buffering, raises that display's own live buffer by 2 seconds at a time, up to 30 seconds, for its next cast. The global Live buffer slider is not changed, and the dashboard shows each display's automatic value
@@ -81,7 +83,8 @@ Releases are cut with `tools/release X.Y.Z`, which bumps the version, commits `V
 
 - Initial release: Home Assistant targets, OAuth2 sign-in, Chromecast fallback, local live HLS buffer and iOS Shortcut guide
 
-[Unreleased]: https://github.com/helv-io/cast/compare/v1.0.6...HEAD
+[Unreleased]: https://github.com/helv-io/cast/compare/v1.0.7...HEAD
+[1.0.7]: https://github.com/helv-io/cast/compare/v1.0.6...v1.0.7
 [1.0.6]: https://github.com/helv-io/cast/releases/tag/v1.0.6
 [1.0.5]: https://github.com/helv-io/cast/compare/v1.0.5...v1.0.6
 [1.0.4]: https://github.com/helv-io/cast/compare/v1.0.4...v1.0.5
