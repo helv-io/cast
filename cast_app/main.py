@@ -198,6 +198,7 @@ def create_app(
         target_query = data.get("target") or data.get("tv")
         dry_run = bool(data.get("dry_run", False))
         quality = str(data.get("quality") or "best")
+        audio_lang = str(data.get("audio_lang") or cfg.audio_lang or "original")
 
         loop = asyncio.get_running_loop()
         backend = active_backend()
@@ -206,7 +207,7 @@ def create_app(
             targets = backend.list_targets()
             target = match_target(targets, target_query, cfg.default_target)
             info = ytdlp_info(url, timeout=cfg.ytdlp_timeout)
-            pick = pick_stream(info, quality=quality)
+            pick = pick_stream(info, quality=quality, audio_lang=audio_lang)
             return target, pick
 
         target, pick = await loop.run_in_executor(pool, _resolve)
@@ -220,8 +221,11 @@ def create_app(
             "live": bool(pick.get("live")),
             "content_type": pick["content_type"],
             "format_id": pick.get("format_id"),
+            "audio_lang": audio_lang,
             "dry_run": dry_run,
         }
+        if pick.get("audio_language"):
+            base["audio_language"] = pick.get("audio_language")
         if dry_run:
             return {"ok": True, **base}
 

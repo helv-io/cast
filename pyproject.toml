@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cast-app"
-version = "1.0.1"
+version = "1.0.2"
 description = "Self-hosted media casting gateway with Home Assistant dynamic targets, local live HLS buffering, and standalone Chromecast fallback."
 readme = "README.md"
 license = "MIT"

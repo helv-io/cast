@@ -34,6 +34,7 @@ class Settings:
     live_hls_list_size: str = "20"
     ytdlp_timeout: int = 60
     default_target: str = ""
+    audio_lang: str = "original"
 
     # Home Assistant backend
     ha_url: str = ""
@@ -83,6 +84,7 @@ def load_settings() -> Settings:
         ha_auto_wake=_env_bool("HA_AUTO_WAKE", True),
         ha_wake_timeout=float(os.environ.get("HA_WAKE_TIMEOUT", "8")),
         ha_verify_ssl=_env_bool("HA_VERIFY_SSL", True),
+        audio_lang=os.environ.get("CAST_AUDIO_LANG", "original").strip() or "original",
         targets_json=(
             os.environ.get("CAST_TARGETS_JSON")
             or os.environ.get("CAST_TVS_JSON")

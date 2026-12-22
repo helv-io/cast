@@ -106,7 +106,93 @@ def _apply_quality_cap(formats: list[dict[str, Any]], quality: str) -> list[dict
     return capped or formats
 
 
-def pick_stream(info: dict[str, Any], quality: str = "best") -> dict[str, Any]:
+_DESCRIPTIVE_MARKERS = ("audio description", "descriptive", "described", "description")
+
+
+def parse_audio_langs(value: Any, default: str = "original") -> list[str]:
+    """Parse a comma-separated audio language priority list (e.g. 'pt,en,original')."""
+    raw = value if isinstance(value, str) and value.strip() else default
+    prefs = [p.strip().lower().replace("_", "-") for p in str(raw or "original").split(",")]
+    prefs = [p for p in prefs if p]
+    return prefs or ["original"]
+
+
+def _note(fmt: dict[str, Any]) -> str:
+    return str(fmt.get("format_note") or "").lower()
+
+
+def _lang(fmt: dict[str, Any]) -> str:
+    return str(fmt.get("language") or "").lower().replace("_", "-")
+
+
+def _is_descriptive(fmt: dict[str, Any]) -> bool:
+    note = _note(fmt)
+    return any(mk in note for mk in _DESCRIPTIVE_MARKERS)
+
+
+def _is_drc(fmt: dict[str, Any]) -> bool:
+    note = _note(fmt)
+    return "drc" in note.replace("(", " ").replace(")", " ").replace(",", " ").split()
+
+
+def _is_dubbed(fmt: dict[str, Any]) -> bool:
+    return "dub" in _note(fmt)
+
+
+def _lang_pref(fmt: dict[str, Any]) -> float:
+    try:
+        return float(fmt.get("language_preference") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _lang_matches(lang: str, code: str) -> bool:
+    if not lang or not code:
+        return False
+    return lang == code or lang.split("-", 1)[0] == code.split("-", 1)[0]
+
+
+def _is_original(fmt: dict[str, Any], info_language: str) -> bool:
+    if _is_dubbed(fmt) or _is_descriptive(fmt):
+        return False
+    if _lang_pref(fmt) > 0:
+        return True
+    note = _note(fmt)
+    if "original" in note or "default" in note:
+        return True
+    lang = _lang(fmt)
+    if info_language and lang and _lang_matches(lang, info_language):
+        return True
+    return False
+
+
+def _audio_bitrate(fmt: dict[str, Any]) -> float:
+    return float(fmt.get("abr") or fmt.get("tbr") or 0)
+
+
+def audio_rank(fmt: dict[str, Any], prefs: list[str], info_language: str = "") -> tuple:
+    """Rank an audio-bearing format: track quality flags, preference match, codec, bitrate."""
+    clean = 0 if (_is_descriptive(fmt) or _is_drc(fmt)) else 1
+    match = 0
+    for i, pref in enumerate(prefs):
+        if pref in ("original", "default"):
+            ok = _is_original(fmt, info_language) or (pref == "default" and "default" in _note(fmt))
+        else:
+            ok = _lang_matches(_lang(fmt), pref) and not _is_descriptive(fmt)
+        if ok:
+            match = len(prefs) - i
+            break
+    not_dubbed = 0 if _is_dubbed(fmt) else 1
+    aac = 1 if _acodec(fmt).startswith("mp4a") else 0
+    return (clean, match, not_dubbed, aac, _audio_bitrate(fmt), _lang_pref(fmt))
+
+
+def select_audio(auds: list[dict[str, Any]], audio_lang: str = "original", info_language: str = "") -> dict[str, Any]:
+    prefs = parse_audio_langs(audio_lang)
+    return max(auds, key=lambda f: audio_rank(f, prefs, info_language))
+
+
+def pick_stream(info: dict[str, Any], quality: str = "best", audio_lang: str = "original") -> dict[str, Any]:
     """Choose the best castable stream, preferring live local HLS buffering for live HLS."""
     formats = [f for f in info.get("formats") or [] if f.get("url")]
     formats = _apply_quality_cap(formats, quality)
@@ -116,7 +202,9 @@ def pick_stream(info: dict[str, Any], quality: str = "best") -> dict[str, Any]:
     # 1. Muxed HLS variants (live broadcasts, Periscope, Twitch, direct HLS)
     hls_muxed = [f for f in formats if _is_hls(f) and _vcodec(f) != "none" and _acodec(f) != "none"]
     if hls_muxed:
-        best = max(hls_muxed, key=_video_rank)
+        prefs = parse_audio_langs(audio_lang)
+        info_language = str(info.get("language") or "").lower()
+        best = max(hls_muxed, key=lambda f: (_video_rank(f), audio_rank(f, prefs, info_language)))
         chosen_url = (
             best.get("manifest_url")
             if best.get("manifest_url") and not _is_variant(best)
@@ -151,7 +239,9 @@ def pick_stream(info: dict[str, Any], quality: str = "best") -> dict[str, Any]:
             or [f for f in prog if f.get("ext") == "mp4"]
             or prog
         )
-        best = max(mp4, key=_video_rank)
+        prefs = parse_audio_langs(audio_lang)
+        info_language = str(info.get("language") or "").lower()
+        best = max(mp4, key=lambda f: (_video_rank(f), audio_rank(f, prefs, info_language)))
         ctype = "video/mp4" if best.get("ext") == "mp4" else f"video/{best.get('ext') or 'mp4'}"
         return {
             "url": best["url"],
@@ -175,8 +265,8 @@ def pick_stream(info: dict[str, Any], quality: str = "best") -> dict[str, Any]:
         h264 = [f for f in vids if _vcodec(f).startswith(("avc1", "h264"))]
         cand = h264 if h264 and max(_height(f) for f in h264) >= 1080 else vids
         vid = max(cand, key=_video_rank)
-        aac = [f for f in auds if _acodec(f).startswith("mp4a")] or auds
-        aud = max(aac, key=lambda f: float(f.get("abr") or f.get("tbr") or 0))
+        info_language = str(info.get("language") or "").lower()
+        aud = select_audio(auds, audio_lang, info_language)
         return {
             "url": None,
             "content_type": "application/x-mpegURL",
@@ -188,6 +278,8 @@ def pick_stream(info: dict[str, Any], quality: str = "best") -> dict[str, Any]:
             "live": live,
             "vcodec": _vcodec(vid),
             "live_buffer": False,
+            "audio_language": aud.get("language"),
+            "audio_format_note": aud.get("format_note"),
             "remux": {
                 "video": vid["url"],
                 "audio": aud["url"],

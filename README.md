@@ -16,6 +16,22 @@
 
 ---
 
+## Supported Services
+
+Cast resolves links with [`yt-dlp`](https://github.com/yt-dlp/yt-dlp), which ships [1,000+ site extractors](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), and it also plays direct `.m3u8` (HLS) and `.mp4` stream URLs. Major supported platforms include:
+
+| Category | Platforms |
+| --- | --- |
+| Video platforms | YouTube (videos, Shorts, and live streams), Vimeo, Dailymotion, Bilibili, Rumble |
+| Social media | X / Twitter (posts and live broadcasts, including 4K), Reddit, TikTok, Instagram, Facebook |
+| Live streaming | Twitch (live channels, VODs, and clips), Kick, X / Twitter live broadcasts |
+| Audio | SoundCloud |
+| Direct streams | Any direct HLS (`.m3u8`) or MP4 (`.mp4`) URL, such as public broadcaster live streams |
+
+For the complete list, see [yt-dlp supported sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md). DRM-protected subscription services such as Netflix, Disney+, and Max are not supported.
+
+---
+
 ## Architecture
 
 ```text
@@ -126,7 +142,7 @@ All endpoints except `GET /healthz` and `GET /media/{mid}/{name}` require `Autho
 | --- | --- |
 | `GET /healthz` | Unauthenticated health check (`version`, `backend`, `ha_connected`, `targets_count`). |
 | `GET /tvs` or `GET /targets` | Returns live targets (`targets` objects + `names` array for iOS Shortcuts). Pass `?refresh=true` to force mDNS refresh. |
-| `POST /play` | Resolves `url`, buffers/remuxes if needed, and starts playback on `target` (matched by entity ID, friendly name, or slug). Supports `"dry_run": true` and `"quality": "best"|"1080p"|"720p"`. |
+| `POST /play` | Resolves `url`, buffers/remuxes if needed, and starts playback on `target` (matched by entity ID, friendly name, or slug). Supports `"dry_run": true`, `"quality": "best"|"1080p"|"720p"`, and an optional `"audio_lang"` override (see `CAST_AUDIO_LANG`). |
 | `POST /stop` | Stops any local `ffmpeg` buffer for `target` and stops playback on the TV. |
 | `GET /api/status` | Returns backend mode, Home Assistant auth status, Chromecast status, and active local streams. |
 | `GET /` | Dark-mode admin dashboard for Home Assistant OAuth2 sign-in, target inspection, and quick testing. |
@@ -149,6 +165,26 @@ All endpoints except `GET /healthz` and `GET /media/{mid}/{name}` require `Autho
 | `CAST_CHROMECAST_MDNS` | `true` | Enable Zeroconf/mDNS discovery in standalone Chromecast mode. |
 | `CAST_TARGETS_JSON` | *(empty)* | Static JSON array of Chromecast targets for routed networks. |
 | `CAST_LIVE_PREFILL_SEGMENTS` | `6` | Number of HLS segments to buffer locally before starting TV playback. |
+| `CAST_AUDIO_LANG` | `original` | Audio track preference, as a comma-separated priority list. See [Audio Track Selection](#audio-track-selection). |
+
+### Audio Track Selection
+
+`CAST_AUDIO_LANG` chooses which audio track is used when a video offers several, both for split video + audio remuxes (such as YouTube 1080p/4K) and for muxed HLS or progressive streams that carry per-language variants. It defaults to `original`.
+
+The default matters because `yt-dlp` lists every audio track of multi-language and auto-dubbed YouTube videos, and those dubs often have the same or a slightly higher bitrate than the original track. Picking by bitrate alone can therefore play a dub (for example Arabic) instead of the video's original language. `original` selects the track that `yt-dlp` marks as the original or default audio (via `language_preference`, the `original`/`default` note, or the video's own language), and skips tracks marked as dubbed.
+
+The value is a comma-separated priority list, tried left to right:
+
+| Value | Behavior |
+| --- | --- |
+| `original` | The video's original audio track (default). |
+| `en` | English audio; falls back to the best available track if there is none. |
+| `en,pt,original` | English if available, otherwise Portuguese, otherwise the original track. |
+| `pt,en,original` | Portuguese if available, otherwise English, otherwise the original track. |
+
+Language codes are case-insensitive and match regional variants, so `en` matches `en`, `en-US`, and `en-GB`. Audio description (descriptive) tracks and dynamic range compressed (`drc`) tracks are only used when no normal track matches. Ties go to the higher audio bitrate.
+
+`POST /play` accepts an optional `"audio_lang"` field that overrides `CAST_AUDIO_LANG` for that request, for example `{"url": "https://www.youtube.com/watch?v=...", "target": "Living Room TV", "audio_lang": "pt,en,original"}`.
 
 ---
 
