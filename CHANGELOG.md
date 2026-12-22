@@ -17,12 +17,12 @@ Releases are cut with `tools/release X.Y.Z`, which bumps the version, commits `V
 ### Changed
 
 - `docker-compose.yml` and the README run the published image `ghcr.io/helv-io/cast:latest` instead of a local build
+- `docker-compose.yml` mounts a 1 GB `tmpfs` at `/tmp/cast-media`, so HLS buffer segments stay in RAM
 
 ### Fixed
 
 - The mobile lists no longer show a double border at the bottom, and iOS no longer turns stream titles into phone number links
 - A replaced live stream keeps its old segments for 90 seconds, so a Chromecast still reading them during a handoff no longer gets 404s
-- `docker-compose.yml` mounts a 1 GB `tmpfs` at `/tmp/cast-media`, so HLS buffer segments stay in RAM
 
 ## [1.0.5] - 2026-12-21
 
