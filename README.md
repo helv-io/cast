@@ -123,6 +123,8 @@ When `CAST_BACKEND=auto` (default) and Home Assistant is not configured, or when
 
 Download the full 4-page dark-mode step-by-step guide with screenshots: **[iOS Shortcut Guide (PDF)](docs/ios-shortcut-guide.pdf)**.
 
+Or skip the manual setup: **[Download signed Cast-to-TV.shortcut](docs/Cast-to-TV.shortcut)**. Open it on your iPhone and it asks once, on import, for your Cast server URL and API token (`CAST_TOKEN`). It works from the Share Sheet, and when tapped directly it uses the link on your clipboard. It pulls the first URL out of shared text, lists your live TV names, and sends the chosen one to `POST /play`.
+
 The Shortcut uses **4 actions** and never hardcodes TV names:
 
 1. **Get Contents of URL** — `GET https://cast.example.com/tvs` with Header `Authorization: Bearer <CAST_TOKEN>`
