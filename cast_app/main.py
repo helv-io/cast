@@ -10,6 +10,8 @@ import hashlib
 import hmac
 import json
 import logging
+from pathlib import Path
+from urllib.parse import urlencode
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +27,7 @@ from .config import Settings, load_settings
 from .errors import CastError
 from .media import MediaManager, extract_url, format_resolution, pick_stream, ytdlp_info
 from .versioncheck import latest_remote_version
-from .web import render_dashboard_page, render_login_page
+from .web import render_dashboard_page, render_login_page, render_share_page
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("cast")
@@ -221,6 +223,55 @@ def _play_gen(target_id: str) -> int:
 
 SESSION_COOKIE = "cast_session"
 OAUTH_STATE_COOKIE = "cast_oauth_state"
+
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+ICON_FILES = {"icon-192.png", "icon-512.png", "icon-maskable-192.png", "icon-maskable-512.png"}
+
+MANIFEST = {
+    "name": "Cast to TV",
+    "short_name": "Cast to TV",
+    "id": "/",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "background_color": "#0e0f11",
+    "theme_color": "#0e0f11",
+    "icons": [
+        {"src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+        {"src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+        {"src": "/icons/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"},
+        {"src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    ],
+    "share_target": {
+        "action": "/share",
+        "method": "GET",
+        "params": {"title": "title", "text": "text", "url": "url"},
+    },
+}
+
+
+def _safe_next(value: str | None) -> str:
+    """Only allow returning to the share page after sign-in."""
+    value = (value or "").strip()
+    if value == "/share" or value.startswith("/share?"):
+        if "\\" not in value and "\r" not in value and "\n" not in value:
+            return value
+    return ""
+
+
+def _shared_link(*values: str) -> tuple[str, str]:
+    """Find the first http(s) link in the shared url, text, or title."""
+    problem = ""
+    for value in values:
+        if not (value or "").strip():
+            continue
+        try:
+            return extract_url(value), ""
+        except CastError as exc:
+            if exc.code != "no_url_found" and not problem:
+                problem = exc.message
+    return "", problem or "No link found in what was shared."
 
 
 def _err(status: int, code: str, message: str, **extra: Any) -> JSONResponse:
@@ -840,15 +891,46 @@ def create_app(
             )
         )
 
+    # ---------------------------------------------------------------- Android web app (Cast to TV)
+
+    @app.get("/manifest.webmanifest")
+    def manifest() -> Response:
+        return Response(
+            json.dumps(MANIFEST),
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/icons/{name}")
+    def icon(name: str) -> Any:
+        if name not in ICON_FILES:
+            return _err(404, "not_found", "Not found.")
+        return FileResponse(STATIC_DIR / name, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/share", response_class=HTMLResponse)
+    def share(
+        request: Request,
+        title: str = Query(""),
+        text: str = Query(""),
+        url: str = Query(""),
+    ) -> Any:
+        if not has_valid_session(request):
+            query = urlencode([(k, v) for k, v in (("title", title), ("text", text), ("url", url)) if v])
+            next_path = "/share" + ("?" + query if query else "")
+            return HTMLResponse(render_login_page(version=__version__, next_path=next_path))
+        link, problem = _shared_link(url, text, title)
+        return HTMLResponse(render_share_page(version=__version__, url=link, error="" if link else problem))
+
     @app.post("/admin/login")
-    def admin_login(token: str = Form(...)) -> Any:
+    def admin_login(token: str = Form(...), next: str = Form("")) -> Any:
+        next_path = _safe_next(next)
         if not cfg.cast_token or not hmac.compare_digest(token.strip().encode(), cfg.cast_token.encode()):
             return HTMLResponse(
-                render_login_page(error="Invalid API token.", version=__version__),
+                render_login_page(error="Invalid API token.", version=__version__, next_path=next_path),
                 status_code=401,
             )
         signed = _sign_value(cfg.cast_token, {"admin": True, "exp": time.time() + 86400 * 7})
-        resp = RedirectResponse(url="/", status_code=303)
+        resp = RedirectResponse(url=next_path or "/", status_code=303)
         resp.set_cookie(
             SESSION_COOKIE,
             signed,

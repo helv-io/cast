@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 from typing import Any
 
 LOGO_SVG = (
@@ -156,6 +157,19 @@ input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-of
   .buffer input[type=range]{flex:1 1 auto;width:auto;min-width:0}
   tr[data-pick]{cursor:pointer}
 }
+
+/* Share page (Android Cast to TV): one frame, display rows are the only buttons. */
+.share{max-width:520px;margin:0 auto}
+.share .link{font-family:var(--mono);font-size:13px;color:var(--dim);overflow-wrap:anywhere;margin:0 0 12px}
+.share .list{border:1px solid var(--line);background:var(--panel)}
+.share .pick{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:52px;padding:8px 14px;border:0;border-bottom:1px solid var(--line2);background:var(--panel);text-align:left;font-size:16px;white-space:normal}
+.share .pick:last-child{border-bottom:0}
+.share .pick .name{font-weight:600;color:#eef0f2;overflow-wrap:anywhere}
+.share .pick:disabled{cursor:default;opacity:.6}
+.share .pick:disabled:hover{border-color:var(--line2);color:var(--fg);background:var(--panel)}
+.share #share-result{margin-top:12px;font-size:14px;min-height:1.2em;color:var(--dim)}
+.share #share-result.bad{color:var(--bad)}
+.share #share-result.ok{color:var(--ok)}
 """
 
 
@@ -170,12 +184,15 @@ def _head(title: str) -> str:
         '<meta name="format-detection" content="telephone=no">'
         f"<title>{_esc(title)}</title>"
         f'<link rel="icon" href="{FAVICON_HREF}" type="image/svg+xml">'
+        '<link rel="manifest" href="/manifest.webmanifest">'
+        '<meta name="theme-color" content="#0e0f11">'
         f"<style>{CSS}</style></head>"
     )
 
 
-def render_login_page(error: str = "", version: str = "1.0.0") -> str:
+def render_login_page(error: str = "", version: str = "1.0.0", next_path: str = "") -> str:
     err_html = f'<div class="notice bad">{_esc(error)}</div>' if error else ""
+    next_html = f'<input type="hidden" name="next" value="{_esc(next_path)}">' if next_path else ""
     return f"""{_head("Sign in - cast")}
 <body>
 <main class="solo">
@@ -185,6 +202,7 @@ def render_login_page(error: str = "", version: str = "1.0.0") -> str:
       <p class="muted small">Enter your <code>CAST_TOKEN</code> to open the dashboard.</p>
       {err_html}
       <form method="post" action="/admin/login">
+        {next_html}
         <label for="token">API token</label>
         <input id="token" name="token" type="password" autocomplete="current-password" required autofocus>
         <div class="actions"><button type="submit" class="accent">Sign in</button></div>
@@ -491,6 +509,105 @@ document.getElementById('cast-form').addEventListener('submit', async (e) => {{
     ? ('Playing ' + (data.title || 'stream') + ' (' + (data.resolution || 'auto') + ') on ' + data.target_name + '.')
     : ('Error: ' + (data.message || res.status));
 }});
+</script>
+</body>
+</html>"""
+
+
+def render_share_page(*, version: str, url: str, error: str = "") -> str:
+    """Android share target page: pick a display for the shared link, then POST /play."""
+    if error:
+        body = f'<div class="notice bad">{_esc(error)}</div>'
+    else:
+        body = (
+            f'<p class="link">{_esc(url)}</p>'
+            '<div class="list" id="share-list"><div class="empty">Loading displays...</div></div>'
+        )
+    return f"""{_head("Cast to TV")}
+<body>
+<header>
+  <span class="brand">{LOGO_SVG}cast</span>
+  <span class="here">Cast to TV</span>
+  <div class="right"><span class="ver">v{_esc(version)}</span></div>
+</header>
+<main>
+  <div class="share">
+    {body}
+    <div id="share-result" role="status"></div>
+  </div>
+</main>
+<script>
+const shareUrl = {json.dumps(url)};
+const list = document.getElementById('share-list');
+const out = document.getElementById('share-result');
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+const pillClass = (s) => ({{playing:'ok',paused:'warn',buffering:'warn',unavailable:'bad'}}[s] || '');
+let busy = false;
+
+function say(text, kind) {{
+  out.className = kind || '';
+  out.textContent = text;
+}}
+
+function renderTargets(targets) {{
+  if (!targets.length) {{
+    list.innerHTML = '<div class="empty">No displays found.</div>';
+    return;
+  }}
+  list.innerHTML = targets.map((t) => {{
+    const state = String(t.state || 'unknown');
+    const off = state === 'unavailable';
+    return '<button type="button" class="pick" data-id="' + esc(t.id) + '" data-name="' + esc(t.name) + '"' + (off ? ' disabled' : '') + '>'
+      + '<span class="name">' + esc(t.name) + '</span>'
+      + '<span class="pill ' + pillClass(state) + '">' + esc(state) + '</span></button>';
+  }}).join('');
+  list.querySelectorAll('.pick:not(:disabled)').forEach((btn) => btn.addEventListener('click', () => castTo(btn)));
+}}
+
+async function loadTargets() {{
+  if (!list) return;
+  try {{
+    const res = await fetch('/tvs', {{ headers: {{ 'Accept': 'application/json' }} }});
+    if (res.status === 401) {{ location.reload(); return; }}
+    const data = await res.json();
+    if (!res.ok) {{
+      list.innerHTML = '<div class="empty">' + esc(data.message || ('Error ' + res.status)) + '</div>';
+      return;
+    }}
+    renderTargets(data.targets || []);
+  }} catch (e) {{
+    list.innerHTML = '<div class="empty">Could not load displays.</div>';
+  }}
+}}
+
+async function castTo(btn) {{
+  if (busy) return;
+  busy = true;
+  const buttons = list.querySelectorAll('.pick');
+  buttons.forEach((b) => {{ b.disabled = true; }});
+  say('Casting to ' + btn.dataset.name + '...', '');
+  try {{
+    const res = await fetch('/play', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ url: shareUrl, target: btn.dataset.id }})
+    }});
+    const data = await res.json().catch(() => ({{}}));
+    if (res.ok) {{
+      say('Playing ' + (data.title || 'stream') + ' on ' + (data.target_name || btn.dataset.name) + '.', 'ok');
+    }} else {{
+      say('Error: ' + (data.message || res.status), 'bad');
+      busy = false;
+      await loadTargets();
+    }}
+  }} catch (e) {{
+    say('Error: could not reach the cast server.', 'bad');
+    busy = false;
+    buttons.forEach((b) => {{ b.disabled = false; }});
+  }}
+}}
+
+loadTargets();
 </script>
 </body>
 </html>"""

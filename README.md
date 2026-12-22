@@ -157,6 +157,21 @@ Either way, the shortcut loads your current TV list from the server, asks **Cast
 
 ---
 
+## Android: Cast to TV
+
+On Android, install cast as a web app named **Cast to TV**. It then appears in the Android share menu.
+
+### 1. Install Cast to TV
+
+1. Open your Cast server (for example `https://cast.example.com`) in Chrome on Android and sign in with your `CAST_TOKEN`.
+2. Open the Chrome menu and tap **Install app** (or **Add to Home screen**, then **Install**).
+
+### 2. Use it
+
+Share a video or live stream link from X, YouTube, Chrome, or another app, then tap **Cast to TV**. The app finds the link in what you shared, lists your displays, and starts playback on the display you tap. Displays that are unavailable are shown but cannot be picked. If you are not signed in, the app asks for your `CAST_TOKEN` first and then continues with the shared link.
+
+---
+
 ## API Reference
 
 All endpoints except `GET /healthz` and `GET /media/{mid}/{name}` require `Authorization: Bearer <CAST_TOKEN>` (or an active admin dashboard session cookie).

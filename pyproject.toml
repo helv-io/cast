@@ -26,5 +26,8 @@ dev = [
 [tool.setuptools.packages.find]
 include = ["cast_app*"]
 
+[tool.setuptools.package-data]
+cast_app = ["static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

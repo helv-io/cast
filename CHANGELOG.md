@@ -6,6 +6,10 @@ Releases are cut with `tools/release X.Y.Z`, which bumps the version, commits `V
 
 ## [Unreleased]
 
+### Added
+
+- Android share flow: cast is an installable web app named **Cast to TV** with a Web Share Target. Sharing a link from Android opens a page that lists the displays from `GET /tvs` and casts the shared link to the one you tap with `POST /play`, using the dashboard sign-in
+
 ## [1.0.7] - 2026-12-21
 
 ### Added
