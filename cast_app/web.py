@@ -43,6 +43,7 @@ header .brand{display:flex;align-items:center;gap:8px;padding:9px 14px;border-ri
 header .brand svg{display:block;width:18px;height:18px}
 header .here{padding:9px 14px;color:var(--fg);border-right:1px solid var(--line)}
 header .right{margin-left:auto;display:flex;align-items:stretch}
+header .brand,header .here,header .ver,header button{white-space:nowrap}
 header .ver{align-self:center;padding:0 10px;font-size:12px;font-family:var(--mono);color:var(--dim)}
 header form{display:flex;margin:0}
 header form button{border:0;border-left:1px solid var(--line);height:100%;background:none}
@@ -97,7 +98,6 @@ input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-of
 .buffer{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:13px;color:var(--dim)}
 .buffer label{white-space:nowrap}
 .buffer output{font-family:var(--mono);color:var(--fg);min-width:3ch;text-align:right}
-.buffer input[type=range]{flex:0 1 220px;width:220px;height:2px;padding:0;border:0;background:var(--line);accent-color:var(--acc);cursor:pointer}
 
 .login{width:min(420px,100%)}
 .login .card{margin:0;padding:22px 22px 24px}
@@ -108,6 +108,49 @@ input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-of
 .login input{width:100%;display:block}
 .login .actions{margin-top:12px;display:flex;justify-content:flex-end}
 @media (max-width:720px),(pointer:coarse){input,select{font-size:16px}}
+
+/* Live buffer slider: flat skgate track and square thumb, 44px touch height */
+.buffer input[type=range]{-webkit-appearance:none;appearance:none;flex:0 1 220px;width:220px;height:44px;margin:0;padding:0;border:0;background:transparent;cursor:pointer;--fill:27%}
+.buffer input[type=range]::-webkit-slider-runnable-track{height:4px;border:1px solid var(--line);background:linear-gradient(to right,var(--acc) 0 var(--fill),var(--well) var(--fill) 100%)}
+.buffer input[type=range]::-moz-range-track{height:4px;border:1px solid var(--line);background:var(--well)}
+.buffer input[type=range]::-moz-range-progress{height:4px;background:var(--acc)}
+.buffer input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:14px;height:22px;margin-top:-10px;border:1px solid var(--acc);background:var(--fg)}
+.buffer input[type=range]::-moz-range-thumb{width:14px;height:22px;border:1px solid var(--acc);background:var(--fg);border-radius:0}
+.buffer input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.buffer output{min-width:4ch}
+
+/* Phones: list tables become stacked rows, following skgate (title + status on line 1, details below). */
+@media (max-width:720px){
+  main{padding:10px 10px 32px}
+  header{flex-wrap:nowrap;align-items:stretch;min-height:48px}
+  header .brand{padding:9px 10px;border-right:0}
+  header .here{padding:9px 10px;border-right:0;color:var(--dim);min-width:0;overflow:hidden;text-overflow:ellipsis}
+  header .ver{padding:0 8px}
+  header form button{padding:3px 10px}
+  .tablewrap{overflow:visible}
+  .card.flush.tablewrap{border:0;background:none}
+  .table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .table,.table tbody{display:block;width:100%}
+  .table tbody tr{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0 0 8px;padding:10px 12px;border:1px solid var(--line);background:var(--panel)}
+  .table tbody tr:hover td{background:none}
+  .table td{display:flex;align-items:center;gap:8px;flex:1 1 100%;min-width:0;height:auto;padding:0;border:0;white-space:normal;overflow-wrap:anywhere;text-align:left}
+  .table td.name{flex:1 1 0;order:-2;font-size:16px;line-height:1.3;color:#eef0f2}
+  .table td.state,.table td.jobstate{flex:0 0 auto;order:-1;justify-content:flex-end}
+  .table td.id{font-size:12px}
+  .table td.actions-cell{flex:0 0 auto;justify-content:flex-start;margin-top:4px}
+  .table td.empty{justify-content:center}
+  .table .pill{white-space:nowrap}
+  button,.act{min-height:44px}
+  button.small{min-height:36px;padding:3px 14px}
+  input:not([type=range]),select{min-height:44px}
+  #cast-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  #cast-form #cast-url,#cast-form #cast-target{grid-column:1/-1;width:100%}
+  #cast-form #cast-quality{width:100%}
+  #cast-form button{min-width:96px}
+  .buffer{gap:12px;margin-top:12px}
+  .buffer input[type=range]{flex:1 1 auto;width:auto;min-width:0}
+  tr[data-pick]{cursor:pointer}
+}
 """
 
 
@@ -206,10 +249,10 @@ def render_dashboard_page(
         rows = []
         for t in targets:
             rows.append(
-                "<tr>"
+                f'<tr data-pick="{_esc(t["name"])}" title="Use {_esc(t["name"])} in Quick Cast">'
                 f'<td class="name">{_esc(t["name"])}</td>'
                 f'<td class="id">{_esc(t["id"])}</td>'
-                f'<td>{_state_pill(str(t.get("state") or "unknown"))}</td>'
+                f'<td class="state">{_state_pill(str(t.get("state") or "unknown"))}</td>'
                 f'<td class="actions-cell"><button type="button" class="small" data-stop="{_esc(t["id"])}">Stop</button></td>'
                 "</tr>"
             )
@@ -232,14 +275,14 @@ def render_dashboard_page(
             jrows.append(
                 "<tr>"
                 f'<td class="name">{_esc(j.get("target_name"))}</td>'
+                f'<td class="jobstate"><span class="pill {"ok" if running else ""}">{"running" if running else "stopped"}</span></td>'
                 f'<td>{_esc(j.get("title") or "Stream")}</td>'
                 f'<td class="id">{_esc(j.get("mode"))}</td>'
-                f'<td><span class="pill {"ok" if running else ""}">{"running" if running else "stopped"}</span></td>'
                 "</tr>"
             )
         jobs_html = (
             '<div class="tablewrap"><table class="table"><thead><tr>'
-            "<th>Target</th><th>Title</th><th>Mode</th><th>Status</th>"
+            "<th>Target</th><th>Status</th><th>Title</th><th>Mode</th>"
             f"</tr></thead><tbody>{''.join(jrows)}</tbody></table></div>"
         )
 
@@ -312,9 +355,23 @@ document.querySelectorAll('[data-stop]').forEach((btn) => {{
     if (res.ok) location.reload();
   }});
 }});
+document.querySelectorAll('tr[data-pick]').forEach((row) => {{
+  row.addEventListener('click', (e) => {{
+    if (e.target.closest('button')) return;
+    const sel = document.getElementById('cast-target');
+    sel.value = row.dataset.pick;
+    document.getElementById('cast-url').focus({{ preventScroll: true }});
+    document.getElementById('cast-form').scrollIntoView({{ block: 'center', behavior: 'smooth' }});
+  }});
+}});
 const bufferSlider = document.getElementById('live-buffer');
 const bufferValue = document.getElementById('live-buffer-value');
-bufferSlider.addEventListener('input', () => {{ bufferValue.textContent = bufferSlider.value + 's'; }});
+const fillSlider = () => {{
+  const min = Number(bufferSlider.min), max = Number(bufferSlider.max);
+  bufferSlider.style.setProperty('--fill', (100 * (Number(bufferSlider.value) - min) / (max - min)) + '%');
+}};
+fillSlider();
+bufferSlider.addEventListener('input', () => {{ bufferValue.textContent = bufferSlider.value + 's'; fillSlider(); }});
 bufferSlider.addEventListener('change', async () => {{
   await fetch('/settings', {{
     method: 'POST',
