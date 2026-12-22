@@ -186,6 +186,20 @@ All endpoints except `GET /healthz` and `GET /media/{mid}/{name}` require `Autho
 | `POST /stop` | Stops any local `ffmpeg` buffer for `target` and stops playback on the TV. |
 | `GET /api/status` | Returns backend mode, Home Assistant auth status, Chromecast status, and active local streams. |
 | `GET /` | Dark-mode admin dashboard for Home Assistant OAuth2 sign-in, target inspection, and quick testing. |
+| `GET /logs` | **Live logs** tab: recent application, request, and ffmpeg log lines, updated live. Uses the dashboard sign-in. |
+| `GET /api/logs` | Returns buffered log lines as JSON. `after=<seq>` returns only newer lines, and `wait=<seconds>` (up to 25) waits for new lines. |
+
+
+## Live Logs
+
+Open the dashboard, then tap **Live logs** in the top bar, or go straight to `/logs`. It uses the same sign-in as the dashboard.
+
+- Shows the last 2,000 log lines kept in memory, including lines from before the tab was opened, and adds new lines as they happen.
+- Includes application logs, one line per request (method, path, status, and duration), and ffmpeg warnings from the local live buffer.
+- Each line has a timestamp in America/New_York time, labeled EST or EDT, plus its level and logger.
+- Filter by level (Debug, Info, Warning, Error), by logger, or by search text.
+- **Pause** and **Resume** hold and release live updates, **Auto-scroll** follows the newest line and turns off when you scroll up, **Clear view** hides the lines shown so far, and **Copy** and **Download** export the lines that match the current filters.
+- Tokens, passwords, cookies, authorization headers, and sign-in codes are replaced with `[redacted]`.
 
 ---
 

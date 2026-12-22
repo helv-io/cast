@@ -170,6 +170,44 @@ input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-of
 .share #share-result{margin-top:12px;font-size:14px;min-height:1.2em;color:var(--dim)}
 .share #share-result.bad{color:var(--bad)}
 .share #share-result.ok{color:var(--ok)}
+
+/* Top level tabs */
+header .tabs{display:flex;align-items:stretch}
+header .tab{display:flex;align-items:center;padding:9px 14px;color:var(--dim);border-right:1px solid var(--line);white-space:nowrap;text-decoration:none}
+header a.tab:hover{color:var(--acc);background:var(--hover);text-decoration:none}
+header .tab.current{color:var(--fg);box-shadow:inset 0 -2px 0 var(--acc)}
+main.wide{max-width:1600px}
+
+/* Live logs */
+.logs-title{margin:6px 0 8px}
+.logtools .row+.row{margin-top:8px}
+.loglevels{gap:6px}
+.lvl-filter[aria-pressed=false]{color:var(--dim);opacity:.55;text-decoration:line-through}
+.lvl-filter.lv-warning[aria-pressed=true]{color:var(--warn);border-color:var(--warn-line)}
+.lvl-filter.lv-error[aria-pressed=true]{color:var(--bad);border-color:var(--bad-line)}
+.lvl-filter.lv-debug[aria-pressed=true]{color:var(--fg)}
+#log-autoscroll[aria-pressed=true]{color:var(--acc);border-color:var(--acc)}
+.logview{height:calc(100vh - 330px);height:calc(100dvh - 330px);min-height:240px;overflow:auto;background:var(--well);font-family:var(--mono);font-size:12.5px;line-height:1.55}
+.logline{display:grid;grid-template-columns:max-content max-content max-content minmax(0,1fr);gap:0 12px;padding:1px 12px;border-bottom:1px solid var(--line2)}
+.logline:hover{background:var(--hover)}
+.logline .ts{color:var(--dim);white-space:nowrap}
+.logline .lvl{font-weight:600;min-width:7ch}
+.logline .src{color:var(--acc);white-space:nowrap}
+.logline .msg{white-space:pre-wrap;overflow-wrap:anywhere}
+.logline.debug .lvl,.logline.debug .msg{color:var(--dim)}
+.logline.warning .lvl{color:var(--warn)}
+.logline.error .lvl,.logline.error .msg{color:var(--bad)}
+@media (max-width:720px){
+  header .tab{padding:9px 10px}
+  header .brand span{display:none}
+  .logview{height:calc(100dvh - 420px);min-height:220px;font-size:12px}
+  .logline{display:block;padding:4px 10px}
+  .logline .ts,.logline .lvl,.logline .src{display:inline}
+  .logline .lvl{margin-left:8px;min-width:0}
+  .logline .src{margin-left:8px;white-space:normal;overflow-wrap:anywhere}
+  .logline .msg{display:block}
+  .logactions button{flex:1 1 auto}
+}
 """
 
 
@@ -390,7 +428,7 @@ def render_dashboard_page(
 <body>
 <header>
   <span class="brand">{LOGO_SVG}cast</span>
-  <span class="here">dashboard</span>
+  {_tabs("dashboard")}
   <div class="right">
     <a class="ver{ver_cls}" href="https://github.com/helv-io/cast" target="_blank" rel="noopener"{ver_title}>v{_esc(version)}</a>
     <form method="post" action="/admin/logout"><button type="submit">logout</button></form>
@@ -609,5 +647,252 @@ async function castTo(btn) {{
 
 loadTargets();
 </script>
+</body>
+</html>"""
+
+
+def _tabs(active: str) -> str:
+    items = (("dashboard", "/", "Dashboard"), ("logs", "/logs", "Live logs"))
+    out = []
+    for key, href, label in items:
+        if key == active:
+            out.append(f'<span class="tab current" aria-current="page">{label}</span>')
+        else:
+            out.append(f'<a class="tab" href="{href}">{label}</a>')
+    return '<nav class="tabs" aria-label="Sections">' + "".join(out) + "</nav>"
+
+
+_LOGS_JS = r"""
+(function () {
+  var MAX = 2000;
+  var entries = [];
+  var lastSeq = 0;
+  var paused = false;
+  var pending = [];
+  var clearedUpTo = 0;
+  var autoScroll = true;
+  var levels = {};
+  var view = document.getElementById('log-view');
+  var statusEl = document.getElementById('log-status');
+  var countEl = document.getElementById('log-count');
+  var searchEl = document.getElementById('log-search');
+  var loggerEl = document.getElementById('log-logger');
+  var pauseBtn = document.getElementById('log-pause');
+  var scrollBtn = document.getElementById('log-autoscroll');
+  var knownLoggers = [];
+  var failures = 0;
+
+  function levelClass(level) {
+    if (level === 'ERROR' || level === 'CRITICAL') return 'error';
+    if (level === 'WARNING') return 'warning';
+    if (level === 'DEBUG') return 'debug';
+    return 'info';
+  }
+  function levelKey(level) {
+    if (level === 'CRITICAL') return 'ERROR';
+    if (levels.hasOwnProperty(level)) return level;
+    return 'INFO';
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function visible() {
+    var q = searchEl.value.trim().toLowerCase();
+    var lg = loggerEl.value;
+    return entries.filter(function (e) {
+      if (e.seq <= clearedUpTo) return false;
+      if (!levels[levelKey(e.level)]) return false;
+      if (lg && e.logger !== lg) return false;
+      if (q && (e.message + ' ' + e.logger + ' ' + e.level).toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+  }
+  function lineText(e) {
+    return e.time + '  ' + e.level.padEnd(7) + '  ' + e.logger + ': ' + e.message;
+  }
+  function render() {
+    var rows = visible();
+    if (!rows.length) {
+      view.innerHTML = '<div class="empty">' + (entries.length ? 'No log lines match the filters.' : 'No log lines yet.') + '</div>';
+    } else {
+      view.innerHTML = rows.map(function (e) {
+        return '<div class="logline ' + levelClass(e.level) + '">'
+          + '<span class="ts">' + esc(e.time) + '</span>'
+          + '<span class="lvl">' + esc(e.level) + '</span>'
+          + '<span class="src">' + esc(e.logger) + '</span>'
+          + '<span class="msg">' + esc(e.message) + '</span></div>';
+      }).join('');
+    }
+    countEl.textContent = rows.length + ' of ' + entries.filter(function (e) { return e.seq > clearedUpTo; }).length + ' lines';
+    if (autoScroll) view.scrollTop = view.scrollHeight;
+  }
+  function add(list) {
+    if (!list.length) return;
+    entries = entries.concat(list);
+    if (entries.length > MAX) entries = entries.slice(entries.length - MAX);
+  }
+  function updateLoggers(names) {
+    var changed = false;
+    (names || []).forEach(function (n) { if (knownLoggers.indexOf(n) === -1) { knownLoggers.push(n); changed = true; } });
+    if (!changed) return;
+    knownLoggers.sort();
+    var cur = loggerEl.value;
+    loggerEl.innerHTML = '<option value="">All loggers</option>' + knownLoggers.map(function (n) {
+      return '<option value="' + esc(n) + '">' + esc(n) + '</option>';
+    }).join('');
+    loggerEl.value = cur;
+  }
+  function setStatus(text, cls) {
+    statusEl.textContent = text;
+    statusEl.className = 'pill' + (cls ? ' ' + cls : '');
+  }
+  function poll() {
+    var first = lastSeq === 0 && entries.length === 0;
+    var url = '/api/logs?after=' + lastSeq + (first ? '' : '&wait=20');
+    fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(function (res) {
+      if (res.status === 401) { location.href = '/logs'; return null; }
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }).then(function (data) {
+      if (!data) return;
+      failures = 0;
+      var list = data.entries || [];
+      if (list.length) lastSeq = list[list.length - 1].seq;
+      else if (data.last_seq > lastSeq && data.oldest_seq > lastSeq + 1) lastSeq = data.last_seq;
+      if (paused) {
+        pending = pending.concat(list);
+        if (pending.length > MAX) pending = pending.slice(pending.length - MAX);
+        setStatus('paused' + (pending.length ? ' (' + pending.length + ' new)' : ''), 'warn');
+      } else {
+        add(list);
+        setStatus('live', 'ok');
+      }
+      updateLoggers(data.loggers);
+      if (!paused) render();
+      setTimeout(poll, 50);
+    }).catch(function () {
+      failures++;
+      setStatus('reconnecting', 'bad');
+      setTimeout(poll, Math.min(10000, 1000 * failures));
+    });
+  }
+
+  document.querySelectorAll('.lvl-filter').forEach(function (btn) {
+    levels[btn.dataset.level] = true;
+    btn.setAttribute('aria-pressed', 'true');
+    btn.addEventListener('click', function () {
+      var on = !levels[btn.dataset.level];
+      levels[btn.dataset.level] = on;
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      render();
+    });
+  });
+  searchEl.addEventListener('input', render);
+  loggerEl.addEventListener('change', render);
+  pauseBtn.addEventListener('click', function () {
+    paused = !paused;
+    pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+    if (!paused) {
+      add(pending);
+      pending = [];
+      setStatus('live', 'ok');
+      render();
+    } else {
+      setStatus('paused', 'warn');
+    }
+  });
+  scrollBtn.addEventListener('click', function () {
+    autoScroll = !autoScroll;
+    scrollBtn.setAttribute('aria-pressed', autoScroll ? 'true' : 'false');
+    if (autoScroll) view.scrollTop = view.scrollHeight;
+  });
+  view.addEventListener('scroll', function () {
+    if (!autoScroll) return;
+    if (view.scrollHeight - view.scrollTop - view.clientHeight > 48) {
+      autoScroll = false;
+      scrollBtn.setAttribute('aria-pressed', 'false');
+    }
+  });
+  document.getElementById('log-clear').addEventListener('click', function () {
+    clearedUpTo = entries.length ? entries[entries.length - 1].seq : lastSeq;
+    if (pending.length) clearedUpTo = Math.max(clearedUpTo, pending[pending.length - 1].seq);
+    render();
+  });
+  document.getElementById('log-copy').addEventListener('click', function () {
+    var text = visible().map(lineText).join('\n');
+    var btn = this;
+    function done(ok) { btn.textContent = ok ? 'Copied' : 'Copy failed'; setTimeout(function () { btn.textContent = 'Copy'; }, 1500); }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta); done(ok);
+    }
+  });
+  document.getElementById('log-download').addEventListener('click', function () {
+    var text = visible().map(lineText).join('\n') + '\n';
+    var blob = new Blob([text], { type: 'text/plain' });
+    var a = document.createElement('a');
+    var stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'cast-logs-' + stamp + '.txt';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  });
+  scrollBtn.setAttribute('aria-pressed', 'true');
+  poll();
+})();
+"""
+
+
+def render_logs_page(*, version: str, latest_version: str = "") -> str:
+    ver_cls = ""
+    ver_title = ""
+    if latest_version and _semver_newer(latest_version, version):
+        ver_cls = " ver-update"
+        ver_title = f' title="Update available: v{_esc(latest_version)}"'
+    level_buttons = "".join(
+        f'<button type="button" class="lvl-filter lv-{lvl.lower()}" data-level="{lvl}">{lvl.title() if lvl != "INFO" else "Info"}</button>'
+        for lvl in ("DEBUG", "INFO", "WARNING", "ERROR")
+    )
+    return f"""{_head("Live logs - cast")}
+<body class="logs-page">
+<header>
+  <span class="brand">{LOGO_SVG}cast</span>
+  {_tabs("logs")}
+  <div class="right">
+    <a class="ver{ver_cls}" href="https://github.com/helv-io/cast" target="_blank" rel="noopener"{ver_title}>v{_esc(version)}</a>
+    <form method="post" action="/admin/logout"><button type="submit">logout</button></form>
+  </div>
+</header>
+<main class="wide">
+  <div class="card-head logs-title">
+    <h2>Live logs</h2>
+    <span class="row"><span id="log-count" class="muted small"></span><span id="log-status" class="pill">connecting</span></span>
+  </div>
+  <section class="card logtools">
+    <div class="row">
+      <input id="log-search" type="search" placeholder="Search logs" aria-label="Search logs">
+      <select id="log-logger" aria-label="Logger"><option value="">All loggers</option></select>
+    </div>
+    <div class="row loglevels" role="group" aria-label="Levels">{level_buttons}</div>
+    <div class="row logactions">
+      <button type="button" id="log-pause">Pause</button>
+      <button type="button" id="log-autoscroll" aria-pressed="true">Auto-scroll</button>
+      <button type="button" id="log-clear">Clear view</button>
+      <button type="button" id="log-copy">Copy</button>
+      <button type="button" id="log-download">Download</button>
+    </div>
+  </section>
+  <section class="card flush">
+    <div id="log-view" class="logview" role="log" aria-live="off"><div class="empty">Loading logs...</div></div>
+  </section>
+  <p class="muted small">Times are America/New_York (EST or EDT). The last 2,000 lines are kept in memory. Tokens, passwords, and sign-in codes are redacted.</p>
+</main>
+<script>{_LOGS_JS}</script>
 </body>
 </html>"""

@@ -19,6 +19,7 @@ from typing import Any
 
 from fastapi import FastAPI, Form, Header, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .bufferwatch import MAX_LIVE_BUFFER_SECONDS, BufferingDetector, next_buffer_seconds
@@ -27,7 +28,8 @@ from .config import Settings, load_settings
 from .errors import CastError
 from .media import MediaManager, extract_url, format_resolution, pick_stream, ytdlp_info
 from .versioncheck import latest_remote_version
-from .web import render_dashboard_page, render_login_page, render_share_page
+from .logbuf import BUFFER, install as install_log_buffer
+from .web import render_dashboard_page, render_login_page, render_logs_page, render_share_page
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("cast")
@@ -254,7 +256,7 @@ MANIFEST = {
 def _safe_next(value: str | None) -> str:
     """Only allow returning to the share page after sign-in."""
     value = (value or "").strip()
-    if value == "/share" or value.startswith("/share?"):
+    if value in ("/share", "/logs") or value.startswith("/share?"):
         if "\\" not in value and "\r" not in value and "\n" not in value:
             return value
     return ""
@@ -364,6 +366,34 @@ def create_app(
     @app.exception_handler(CastError)
     async def cast_error_handler(_: Request, exc: CastError) -> JSONResponse:
         return _err(exc.status, exc.code, exc.message)
+
+    request_log = logging.getLogger("cast.requests")
+
+    @app.middleware("http")
+    async def log_requests(request: Request, call_next: Any) -> Any:
+        started = time.monotonic()
+        path = request.url.path
+        query = request.url.query
+        try:
+            response = await call_next(request)
+        except Exception:
+            request_log.exception("%s %s failed", request.method, path)
+            raise
+        if path not in ("/api/logs", "/healthz") and not path.startswith("/icons/"):
+            client_host = request.client.host if request.client else "-"
+            target = path + ("?" + query if query else "")
+            status = response.status_code
+            level = logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
+            request_log.log(
+                level,
+                "%s %s %s %d %.0fms",
+                client_host,
+                request.method,
+                target,
+                status,
+                (time.monotonic() - started) * 1000,
+            )
+        return response
 
     # ---------------------------------------------------------------- Health & Status
 
@@ -890,6 +920,31 @@ def create_app(
                 latest_version=latest_remote_version(),
             )
         )
+
+    # ---------------------------------------------------------------- Live logs
+
+    install_log_buffer()
+
+    @app.get("/logs", response_class=HTMLResponse)
+    def logs_page(request: Request) -> HTMLResponse:
+        if not has_valid_session(request):
+            return HTMLResponse(render_login_page(version=__version__, next_path="/logs"))
+        return HTMLResponse(render_logs_page(version=__version__, latest_version=latest_remote_version()))
+
+    @app.get("/api/logs")
+    async def api_logs(
+        request: Request,
+        after: int = Query(0, ge=0),
+        wait: float = Query(0, ge=0, le=25),
+        authorization: str | None = Header(None),
+        x_cast_token: str | None = Header(None),
+    ) -> Any:
+        if not authorized(request, authorization, x_cast_token):
+            return _err(401, "unauthorized", "Missing or invalid token.")
+        data = await run_in_threadpool(BUFFER.since, after, wait)
+        data["ok"] = True
+        data["loggers"] = BUFFER.loggers()
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     # ---------------------------------------------------------------- Android web app (Cast to TV)
 

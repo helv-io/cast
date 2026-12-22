@@ -6,6 +6,10 @@ Releases are cut with `tools/release X.Y.Z`, which bumps the version, commits `V
 
 ## [Unreleased]
 
+### Added
+
+- **Live logs** tab in the web UI, next to Dashboard: live application, request, and ffmpeg log lines with America/New_York timestamps, level filters, a logger filter, text search, pause and resume, auto-scroll, clear view, and copy or download of the visible lines. The last 2,000 lines are kept in memory, and secrets such as tokens, passwords, and sign-in codes are redacted
+
 ## [1.0.8] - 2026-12-21
 
 ### Added
